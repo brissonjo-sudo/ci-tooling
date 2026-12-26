@@ -929,9 +929,9 @@ def test_echeance() -> None:
             def tardif(data, sent):
                 appels.append(1)
                 horloge[0] += 119
-                if len(appels) < 5:
+                if len(appels) < 4:
                     return 503, "occupe", {"retry-after": "30"}
-                if len(appels) == 5:
+                if len(appels) == 4:
                     return json_reply(REVIEW_OK)(data, sent)
                 raise TimeoutError("verification")
             rc, delais, publie = lancer(tardif)
