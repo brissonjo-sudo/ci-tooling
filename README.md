@@ -206,6 +206,11 @@ absence de réponse en 120 s passe au suivant sans attente, un `429` déclenche 
 respectant l'en-tête `Retry-After`. Si un fournisseur échoue entièrement, le
 suivant prend la relecture.
 
+L'ensemble des appels dispose de 11 minutes. Passé ce délai, le script publie ce
+qu'il a : un verdict « INDISPONIBLE » s'il n'a pas de relecture, ou les constats
+signalés comme non vérifiés. Il évite ainsi la coupure du job par GitHub, qui ne
+laisserait aucun commentaire. Une PR sans commentaire n'est donc pas une PR validée.
+
 Relevé en conditions réelles sur les paliers gratuits :
 
 | Fournisseur | Constat |
@@ -340,4 +345,5 @@ lecture de la confirmation de l'auteur, le repli des grosses PR, et neuf
 parcours complets : relecture puis vérification, grosse PR refusée en `406`,
 vérificateur permissif, fournisseur unique, bascule d'un
 fournisseur à l'autre sur `429`, réponse illisible, mode `DRY_RUN`, absence
-totale de clé, et contrôle bloquant dans ses trois états.
+totale de clé, et contrôle bloquant dans ses trois états. Deux parcours lents
+vérifient que le commentaire part avant la coupure du job.

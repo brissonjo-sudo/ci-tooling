@@ -45,8 +45,8 @@ jobs:
     # Machine a un seul coeur, trois fois moins chere : ce job passe son temps a
     # attendre les reponses des modeles. GitHub y coupe tout job a 15 minutes.
     runs-on: ubuntu-slim
-    # Pire cas : plusieurs modeles avec retries (5 + 20 s)
-    # et appels de 120 s, plus la verification. Au-dela, quelque chose ne va pas.
+    # Le script arrete ses appels aux modeles au bout de 11 minutes
+    # (MODEL_BUDGET) et publie ce qu'il a. Cette limite doit rester au-dessus.
     timeout-minutes: 14
     # Un seul run par PR : un nouveau push annule le precedent.
     concurrency:

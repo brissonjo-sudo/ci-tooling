@@ -867,6 +867,80 @@ def test_end_to_end() -> None:
         os.environ["MISTRAL_API_KEY"] = "k-mistral"
 
 
+def test_echeance() -> None:
+    """Fournisseur lent : le commentaire part avant la coupure du job."""
+    original_http, original_sleep = a.http, a.time.sleep
+    original_clock = a.time.monotonic
+    horloge = [1000.0]
+    a.time.monotonic = lambda: horloge[0]
+
+    def dormir(secondes):
+        horloge[0] += secondes
+    a.time.sleep = dormir
+    os.environ["GEMINI_API_KEY"] = "k-gemini"
+    os.environ.pop("MISTRAL_API_KEY", None)
+    os.environ.pop("DRY_RUN", None)
+    # GitHub coupe le job a 14 min ; la preparation en prend une.
+    coupure = 13 * 60
+
+    def lancer(gemini):
+        horloge[0] = 1000.0
+        delais: list = []
+        publie: list = []
+        base = make_transport([], gemini, None)
+
+        def transport(method, url, headers, data=None, timeout=60):
+            if url.endswith("/models"):
+                horloge[0] += timeout
+                raise TimeoutError("liste")
+            if "chat/completions" in url:
+                delais.append(timeout)
+            if method == "PATCH":
+                publie.append((horloge[0] - 1000.0, data["body"]))
+            return base(method, url, headers, data, timeout)
+        a.http = transport
+        rc, _ = run_main(tmp)
+        return rc, delais, publie
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Pire cas : 429 avec Retry-After de 90 s, apres 119 s d'attente.
+            def sature(data, sent):
+                horloge[0] += 119
+                return 429, "sature", {"retry-after": "90"}
+            rc, delais, publie = lancer(sature)
+            check("commentaire publie malgre la saturation", len(publie) == 1)
+            check("publie avant la coupure", publie[0][0] < coupure, publie[0][0])
+            check("absence de relecture annoncee",
+                  "INDISPONIBLE" in publie[0][1], publie[0][1])
+            check("cause annoncee", "temps imparti" in publie[0][1], publie[0][1])
+            check("job en echec", rc == 1, rc)
+
+            # Relecture tardive : la verification n'a plus le temps, les
+            # constats partent quand meme, signales comme non verifies.
+            appels: list = []
+
+            def tardif(data, sent):
+                appels.append(1)
+                horloge[0] += 119
+                if len(appels) < 5:
+                    return 503, "occupe", {"retry-after": "30"}
+                if len(appels) == 5:
+                    return json_reply(REVIEW_OK)(data, sent)
+                raise TimeoutError("verification")
+            rc, delais, publie = lancer(tardif)
+            check("relecture tardive publiee", len(publie) == 1
+                  and "constat reel" in publie[0][1], publie)
+            check("publiee avant la coupure", publie[0][0] < coupure, publie[0][0])
+            check("delai reseau borne par le temps restant",
+                  all(0 < d <= 120 for d in delais), delais)
+    finally:
+        a.http, a.time.sleep = original_http, original_sleep
+        a.time.monotonic = original_clock
+        os.environ["MISTRAL_API_KEY"] = "k-mistral"
+    print("echeance OK")
+
+
 def main() -> int:
     test_dashes()
     test_globs_and_patterns()
@@ -879,6 +953,7 @@ def main() -> int:
     test_files_fallback()
     test_truncation()
     test_end_to_end()
+    test_echeance()
     print("\nTous les tests passent.")
     return 0
 
