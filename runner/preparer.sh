@@ -72,18 +72,14 @@ dans_la_tranche() {
 }
 
 verifier() {
-  local echec=0 passerelle
+  local echec=0
   if ls /mnt/c/Windows >/dev/null 2>&1; then
     echo "ECHEC : les disques Windows sont visibles." >&2; echec=1
   fi
   if ! dans_la_tranche curl -sS -o /dev/null --max-time 20 https://github.com; then
     echo "ECHEC : GitHub injoignable depuis les runners." >&2; echec=1
   fi
-  # La passerelle est le PC Windows lui-meme.
-  passerelle=$(ip -4 route show default | awk '{print $3; exit}')
-  if [[ -z "$passerelle" ]]; then
-    echo "ECHEC : passerelle introuvable, cloisonnement reseau non verifie." >&2; echec=1
-  elif ! dans_la_tranche python3 "$BASE/reseau_bloque.py" "$passerelle"; then
+  if ! dans_la_tranche python3 "$BASE/reseau_bloque.py"; then
     echo "ECHEC : le reseau local reste joignable depuis les runners." >&2; echec=1
   fi
   [[ $echec -eq 0 ]] && echo "Cloisonnement verifie : ni disques Windows, ni reseau local."

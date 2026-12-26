@@ -11,10 +11,14 @@
   powershell -ExecutionPolicy Bypass -File installer.ps1
 
 .EXAMPLE
+  powershell -ExecutionPolicy Bypass -File installer.ps1 -Depots my-personal-digital-space,Korpus-PM
+
+.EXAMPLE
   powershell -ExecutionPolicy Bypass -File installer.ps1 -Desinstaller
 #>
 param(
-  [string[]]$Depots = @('GuardIAn', 'my-personal-digital-space', 'Korpus-PM'),
+  # Un seul depot par defaut : les autres s'ajoutent apres un essai concluant.
+  [string[]]$Depots = @('GuardIAn'),
   [string]$Proprietaire = 'brissonjo-sudo',
   [string]$Etiquette = 'maison',
   [switch]$Desinstaller
@@ -22,6 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:WSL_UTF8 = '1'
+$Depots = $Depots -split ',' | Where-Object { $_ }  # avec -File, la liste arrive en un seul texte
 $Distribution = 'ci-runner'
 $Raccourci = Join-Path ([Environment]::GetFolderPath('Startup')) 'ci-runner.lnk'
 

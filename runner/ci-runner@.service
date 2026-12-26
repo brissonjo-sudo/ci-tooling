@@ -9,6 +9,8 @@ After=network-online.target
 User=ci-%i
 Slice=cirunners.slice
 WorkingDirectory=/srv/ci/%i/runner
+# Refus de demarrer si le cloisonnement reseau ne s'applique pas a ce service.
+ExecStartPre=/usr/bin/python3 /opt/ci-runner/reseau_bloque.py
 ExecStart=/bin/bash ./bin/runsvc.sh
 Environment=HOME=/srv/ci/%i
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-runner/nettoyer.sh

@@ -4,7 +4,17 @@
 # Une machine GitHub est neuve a chaque job, la notre non : sans ce menage, un
 # paquet Python ou un fichier laisse par une PR pourrait faire passer au vert le
 # job suivant. Seuls les caches de telechargement sont conserves.
+#
+# Refuse aussi le job si le depot n'est pas prive ou si la PR vient d'un fork.
+# Ce controle s'ajoute a celui des workflows, qu'une PR peut modifier.
 set -euo pipefail
+
+jq -e '
+  .repository.private == true
+  and (.pull_request == null
+       or .pull_request.head.repo.full_name == .repository.full_name)
+' "${GITHUB_EVENT_PATH:?}" >/dev/null \
+  || { echo "Job refuse : depot non prive ou PR issue d'un fork." >&2; exit 1; }
 
 travail="$HOME/runner/_work"
 espace=$(realpath -m -- "${GITHUB_WORKSPACE:?}")
