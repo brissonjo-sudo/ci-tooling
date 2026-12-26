@@ -31,4 +31,18 @@ vider "$espace"
 vider "$travail/_tool"
 find "$HOME" -mindepth 1 -maxdepth 1 \
   ! -name runner ! -name .cache ! -name .npm -exec rm -rf -- {} +
+
+# La mise a jour automatique du runner (constate en 2.338.2) remplace les liens
+# npm, npx et corepack du Node embarque par des copies qui ne trouvent plus leurs
+# modules. pnpm/action-setup s'en sert : sans reparation, il echoue.
+for noeud in "$HOME"/runner/externals/node*/; do
+  for outil in npm:npm/bin/npm-cli.js npx:npm/bin/npx-cli.js corepack:corepack/dist/corepack.js; do
+    lien="${noeud}bin/${outil%%:*}"
+    cible="lib/node_modules/${outil#*:}"
+    if [[ -f "$lien" && ! -L "$lien" && -f "$noeud$cible" ]]; then
+      ln -sf "../$cible" "$lien"
+      echo "Lien repare : $lien"
+    fi
+  done
+done
 echo "Environnement nettoye."
