@@ -208,8 +208,9 @@ suivant prend la relecture.
 
 L'ensemble des appels dispose de 11 minutes. Passé ce délai, le script publie ce
 qu'il a : un verdict « INDISPONIBLE » s'il n'a pas de relecture, ou les constats
-signalés comme non vérifiés. Il évite ainsi la coupure du job par GitHub, qui ne
-laisserait aucun commentaire. Une PR sans commentaire n'est donc pas une PR validée.
+signalés comme non vérifiés. Il garde ainsi 3 minutes de marge avant la coupure du
+job par GitHub, qui ne laisserait aucun commentaire. Ce délai couvre les attentes et
+les nouvelles tentatives, pas une panne de GitHub ni de la machine. Une PR sans commentaire n'est donc pas une PR validée.
 
 Relevé en conditions réelles sur les paliers gratuits :
 

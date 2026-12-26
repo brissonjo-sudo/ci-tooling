@@ -688,7 +688,7 @@ class Provider:
         """Modeles visibles par la cle, ou [] si la liste est indisponible."""
         try:
             status, body, _ = http("GET", f"{self.base}/models", self.headers,
-                                   timeout=30)
+                                   timeout=max(1, min(30, self.deadline.left())))
             if status < 300:
                 return sorted(str(m.get("id", "")).split("/")[-1]
                               for m in json.loads(body).get("data", []))

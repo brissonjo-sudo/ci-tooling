@@ -891,10 +891,16 @@ def test_echeance() -> None:
 
         def transport(method, url, headers, data=None, timeout=60):
             if url.endswith("/models"):
+                reste = a.MODEL_BUDGET - (horloge[0] - 1000.0)
+                check("liste des modeles bornee", timeout <= max(1, reste),
+                      (timeout, reste))
                 horloge[0] += timeout
                 raise TimeoutError("liste")
             if "chat/completions" in url:
                 delais.append(timeout)
+                if timeout < 119:
+                    horloge[0] += timeout
+                    raise TimeoutError("delai ecoule")
             if method == "PATCH":
                 publie.append((horloge[0] - 1000.0, data["body"]))
             return base(method, url, headers, data, timeout)
@@ -931,6 +937,8 @@ def test_echeance() -> None:
             rc, delais, publie = lancer(tardif)
             check("relecture tardive publiee", len(publie) == 1
                   and "constat reel" in publie[0][1], publie)
+            check("constats signales comme non verifies",
+                  a.VERIFY_STATES["echec"] in publie[0][1], publie[0][1][-400:])
             check("publiee avant la coupure", publie[0][0] < coupure, publie[0][0])
             check("delai reseau borne par le temps restant",
                   all(0 < d <= 120 for d in delais), delais)
