@@ -159,10 +159,10 @@ liste des fichiers protégés touchés lui est communiquée.
 ## Exécuter les jobs sur son propre PC
 
 Les minutes GitHub Actions des dépôts privés sont décomptées d'un quota. La
-variable de dépôt `CI_RUNNER` permet d'envoyer les jobs sur un runner personnel :
-la relecture la lit d'elle-même dans le dépôt appelant, sans rien changer à
-l'appel. Elle est ignorée pour un dépôt public. Installation, sécurité et retour
-en arrière : [runner/README.md](runner/README.md).
+variable de dépôt `CI_RUNNER` permet d'envoyer leurs tests sur un runner personnel.
+La relecture, elle, reste toujours chez GitHub : elle détient une clé d'API et le
+droit de commenter, qui ne doivent pas côtoyer le code des PR. Installation, sécurité
+et retour en arrière : [runner/README.md](runner/README.md).
 
 ## Entrées du workflow réutilisable
 

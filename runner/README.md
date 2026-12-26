@@ -32,7 +32,7 @@ Ensuite, dans chaque dépôt enregistré, `Settings` → `Secrets and variables`
 | `maison` | Les jobs vont sur le PC. |
 | absente | Les jobs vont chez GitHub. |
 
-La règle est la même dans tous les workflows :
+La règle est la même dans tous les workflows de tests :
 
 ```yaml
 runs-on: ${{ github.event.repository.private && vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -49,6 +49,8 @@ rendre un dépôt public, retirer malgré tout son runner.
 longue absence, supprimer la variable.
 
 ## Ce qui reste chez GitHub
+
+La relecture automatique des PR : elle détient la clé Gemini et le droit de commenter.
 
 Les jobs qui détiennent un accès de production ne doivent jamais tourner sur la
 machine qui exécute le code des PR : migrations Supabase et publication Pages. Ils
