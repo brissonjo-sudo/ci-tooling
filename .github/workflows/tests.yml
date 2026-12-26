@@ -18,3 +18,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/test_auto_review.py
+      - run: shellcheck runner/*.sh
+      - run: bash runner/test_nettoyer.sh

@@ -156,6 +156,14 @@ commentaire reste lisible quand le dépôt en déclare beaucoup.
 Comme les cadratins, rien de tout cela n'est transmis au modèle. Seule la
 liste des fichiers protégés touchés lui est communiquée.
 
+## Exécuter les jobs sur son propre PC
+
+Les minutes GitHub Actions des dépôts privés sont décomptées d'un quota. La
+variable de dépôt `CI_RUNNER` permet d'envoyer les jobs sur un runner personnel :
+la relecture la lit d'elle-même dans le dépôt appelant, sans rien changer à
+l'appel. Elle est ignorée pour un dépôt public. Installation, sécurité et retour
+en arrière : [runner/README.md](runner/README.md).
+
 ## Entrées du workflow réutilisable
 
 Toutes facultatives, à passer sous `with:` dans le dépôt appelant.

@@ -1,0 +1,38 @@
+# Un service, un depot et un utilisateur Linux par runner : ci-runner@guardian
+# tourne sous le compte ci-guardian et ne voit pas les fichiers des autres.
+[Unit]
+Description=Runner GitHub Actions (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ci-%i
+Slice=cirunners.slice
+WorkingDirectory=/srv/ci/%i/runner
+ExecStart=/bin/bash ./bin/runsvc.sh
+Environment=HOME=/srv/ci/%i
+Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-runner/nettoyer.sh
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=60
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/ci/%i
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Points de contact entre WSL et Windows, s'ils existent.
+InaccessiblePaths=-/mnt -/run/WSL -/usr/lib/wsl
+
+[Install]
+WantedBy=multi-user.target

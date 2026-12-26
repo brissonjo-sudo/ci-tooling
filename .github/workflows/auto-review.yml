@@ -42,7 +42,10 @@ jobs:
     # Une PR en brouillon n'est pas relue ; elle l'est des qu'elle passe en
     # "prete a relire", si le depot appelant ecoute ready_for_review.
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    # La variable CI_RUNNER du depot appelant envoie la relecture sur un runner
+    # personnel (voir runner/README.md). Jamais pour un depot public : n'importe
+    # qui pourrait y faire executer du code en ouvrant une PR.
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNNER || 'ubuntu-latest' }}
     # Pire cas : plusieurs modeles avec retries (5 + 20 s)
     # et appels de 120 s, plus la verification. Au-dela, quelque chose ne va pas.
     timeout-minutes: 15
