@@ -4,10 +4,13 @@
 # dans le dossier jetable : un garde-fou casse n'abimerait rien d'autre.
 set -euo pipefail
 
-script="$(cd "$(dirname "$0")" && pwd)/nettoyer.sh"
 bac=$(mktemp -d)
 trap 'rm -rf -- "$bac"' EXIT
 perso="$bac/perso"
+script="$bac/nettoyer.sh"
+cp "$(dirname "$0")/nettoyer.sh" "$script"
+mkdir "$bac/depots"
+echo "A/b" > "$bac/depots/perso"
 travail="$perso/runner/_work"
 
 mkdir -p "$travail/depot/depot/.git" "$travail/_tool/Python/3.13" "$travail/_temp" \
@@ -22,7 +25,12 @@ present() { [[ -e "$1" ]] || echec "$1 aurait du etre conserve"; }
 absent() { [[ ! -e "$1" ]] || echec "$1 aurait du etre supprime"; }
 
 # Les refus d'abord : rien ne doit avoir bouge.
-for json in '{}' '{"repository":{"private":false,"full_name":"a/b"}}' \
+for json in '{}' '{"repository":{"private":true}}' \
+  '{"repository":{"private":true},"pull_request":{"head":{"repo":{}}}}' \
+  '{"repository":{"private":true,"full_name":"a/autre"}}' \
+  '{"repository":{"private":true,"full_name":""}}' \
+  '{"repository":{"full_name":"a/b"}}' \
+  '{"repository":{"private":false,"full_name":"a/b"}}' \
   '{"repository":{"private":true,"full_name":"a/b"},"pull_request":{"head":{"repo":{"full_name":"x/b"}}}}' \
   '{"repository":{"private":true,"full_name":"a/b"},"pull_request":{"head":{"repo":null}}}'; do
   echo "$json" > "$evenement"
@@ -34,6 +42,11 @@ for interdit in "$perso" "$travail" "$travail/../../.npm" "$perso/runner/bin"; d
 done
 present "$perso/.bashrc"
 present "$travail/_tool/Python"
+present "$travail/depot/depot/reste"
+
+mv "$bac/depots/perso" "$bac/depots/ailleurs"
+if nettoyer "$travail/depot/depot" >/dev/null 2>&1; then echec "depot non enregistre accepte"; fi
+mv "$bac/depots/ailleurs" "$bac/depots/perso"
 present "$travail/depot/depot/reste"
 
 echo '{"repository":{"private":true,"full_name":"a/b"}}' > "$evenement"

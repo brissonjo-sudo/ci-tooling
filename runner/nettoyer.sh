@@ -5,16 +5,20 @@
 # paquet Python ou un fichier laisse par une PR pourrait faire passer au vert le
 # job suivant. Seuls les caches de telechargement sont conserves.
 #
-# Refuse aussi le job si le depot n'est pas prive ou si la PR vient d'un fork.
-# Ce controle s'ajoute a celui des workflows, qu'une PR peut modifier.
+# Refuse aussi le job s'il ne vient pas du depot enregistre, si ce depot n'est pas
+# prive ou si la PR vient d'un fork. Une donnee absente vaut refus. Ce controle
+# s'ajoute a celui des workflows, qu'une PR peut modifier.
 set -euo pipefail
 
-jq -e '
+# Ecrit par enregistrer.sh, modifiable par root seulement.
+depot=$(cat "$(dirname "$0")/depots/$(basename "$HOME")")
+jq -e --arg depot "${depot:?}" '
   .repository.private == true
+  and (.repository.full_name | ascii_downcase) == ($depot | ascii_downcase)
   and (.pull_request == null
-       or .pull_request.head.repo.full_name == .repository.full_name)
-' "${GITHUB_EVENT_PATH:?}" >/dev/null \
-  || { echo "Job refuse : depot non prive ou PR issue d'un fork." >&2; exit 1; }
+       or (.pull_request.head.repo.full_name | ascii_downcase) == ($depot | ascii_downcase))
+' "${GITHUB_EVENT_PATH:?}" >/dev/null 2>&1 \
+  || { echo "Job refuse : depot inattendu, non prive, ou PR issue d'un fork." >&2; exit 1; }
 
 travail="$HOME/runner/_work"
 espace=$(realpath -m -- "${GITHUB_WORKSPACE:?}")

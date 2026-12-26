@@ -41,7 +41,8 @@ runs-on: ${{ github.event.repository.private && vars.CI_RUNNER || 'ubuntu-latest
 La condition `private` est un verrou : si le dépôt devient public, les jobs
 repartent chez GitHub. Sinon, n'importe qui pourrait ouvrir une PR et exécuter du
 code sur le PC. Comme une PR peut modifier un workflow, le PC refait le contrôle
-avant chaque job : dépôt non privé ou PR issue d'un fork, le job est refusé. Avant de
+avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le job est
+refusé. Avant de
 rendre un dépôt public, retirer malgré tout son runner.
 
 **PC éteint** : les jobs attendent, puis échouent au bout de 24 heures. Pour une
@@ -51,7 +52,7 @@ longue absence, supprimer la variable.
 
 Les jobs qui détiennent un accès de production ne doivent jamais tourner sur la
 machine qui exécute le code des PR : migrations Supabase et publication Pages. Ils
-ignorent `CI_RUNNER` hors pull request. Les jobs Windows restent aussi chez GitHub.
+ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
 
 ## Cloisonnement
 

@@ -43,6 +43,8 @@ jeton=$(tr -cd 'A-Za-z0-9' <<< "$jeton")
 id "$compte" >/dev/null 2>&1 \
   || useradd --system --user-group --home-dir "$maison" --shell /usr/sbin/nologin "$compte"
 install -d -m 700 -o "$compte" -g "$compte" "$maison" "$maison/runner"
+install -d -m 755 /opt/ci-runner/depots
+echo "$depot" > "/opt/ci-runner/depots/$nom"
 runuser -u "$compte" -- tar -xzf /opt/ci-runner/runner.tar.gz -C "$maison/runner"
 
 cd "$maison/runner"
