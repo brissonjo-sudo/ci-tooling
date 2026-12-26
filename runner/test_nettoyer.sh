@@ -18,6 +18,13 @@ mkdir -p "$travail/depot/depot/.git" "$travail/_tool/Python/3.13" "$travail/_tem
 touch "$travail/depot/depot/reste" "$travail/_temp/en-cours" "$perso/.bashrc" \
   "$perso/runner/.credentials"
 
+# Node embarque apres une mise a jour : npm est une copie cassee, npx un lien sain.
+node="$perso/runner/externals/node24"
+mkdir -p "$node/bin" "$node/lib/node_modules/npm/bin"
+touch "$node/lib/node_modules/npm/bin/npm-cli.js" "$node/lib/node_modules/npm/bin/npx-cli.js"
+echo "require('../lib/cli.js')" > "$node/bin/npm"
+ln -s ../lib/node_modules/npm/bin/npx-cli.js "$node/bin/npx"
+
 evenement="$bac/evenement.json"
 nettoyer() { env HOME="$perso" GITHUB_WORKSPACE="$1" GITHUB_EVENT_PATH="$evenement" bash "$script"; }
 echec() { echo "ECHEC : $1" >&2; exit 1; }
@@ -61,4 +68,9 @@ absent "$travail/depot/depot/.git"
 absent "$travail/_tool/Python"
 absent "$perso/.bashrc"
 absent "$perso/.config"
+for outil in npm npx; do
+  [[ "$(readlink "$node/bin/$outil")" == "../lib/node_modules/npm/bin/$outil-cli.js" ]] || echec "lien $outil non repare"
+  present "$node/bin/$outil"
+done
+absent "$node/bin/corepack"
 echo "nettoyer.sh OK"

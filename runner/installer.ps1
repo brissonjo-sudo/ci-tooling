@@ -79,7 +79,18 @@ Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'isoler')
 Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'installer')
 Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'verifier')
 
-Write-Host '3/4 Enregistrement des depots'
+Write-Host '3/4 Demarrage a l''ouverture de session'
+# WSL arrete une distribution inactive : ce processus sans fenetre la garde active.
+# Avant l'enregistrement, pour que les runners existants reprennent pendant que le
+# script attend un jeton.
+$lien = (New-Object -ComObject WScript.Shell).CreateShortcut($Raccourci)
+$lien.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
+$lien.Arguments = "--headless wsl.exe -d $Distribution --exec sleep infinity"
+$lien.Description = 'Garde actifs les runners GitHub Actions'
+$lien.Save()
+Start-Process $Raccourci
+
+Write-Host '4/4 Enregistrement des depots'
 foreach ($depot in $Depots) {
   $page = "https://github.com/$Proprietaire/$depot/settings/actions/runners/new?arch=x64&os=linux"
   Write-Host ''
@@ -94,15 +105,6 @@ foreach ($depot in $Depots) {
   Remove-Variable jeton
   if ($code -ne 0) { Write-Warning "$depot : enregistrement echoue (code $code). Relancez le script pour reessayer." }
 }
-
-Write-Host '4/4 Demarrage a l''ouverture de session'
-# WSL arrete une distribution inactive : ce processus sans fenetre la garde active.
-$lien = (New-Object -ComObject WScript.Shell).CreateShortcut($Raccourci)
-$lien.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
-$lien.Arguments = "--headless wsl.exe -d $Distribution --exec sleep infinity"
-$lien.Description = 'Garde actifs les runners GitHub Actions'
-$lien.Save()
-Start-Process $Raccourci
 
 Write-Host ''
 Write-Host "Termine. Pour chaque depot : Settings > Secrets and variables > Actions > Variables,"
