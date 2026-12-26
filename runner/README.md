@@ -60,7 +60,7 @@ ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
 
 | Risque | Mesure |
 | --- | --- |
-| Lire les fichiers Windows | Disques non montés, lancement de programmes Windows coupé, `/mnt` inaccessible aux services. |
+| Lire les fichiers Windows | Disques non montés, lancement de programmes Windows coupé, `/mnt` vide pour les services, hors configuration DNS. |
 | Atteindre le PC, la box ou un appareil de la maison | Adresses privées bloquées par systemd. Chaque service vérifie ce blocage avant de démarrer, et refuse de démarrer s'il est absent. |
 | Passer d'un dépôt à l'autre | Un compte Linux par dépôt, dossier en accès exclusif. |
 | Devenir administrateur | Ni `sudo` ni élévation possible. |

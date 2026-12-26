@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sort en succes seulement si le reseau local est refuse par le systeme.
+"""Sort en succes seulement si le reseau local est refuse et GitHub resolu.
 
 Execute avant chaque demarrage d'un runner, dans son propre service : si le
 filtre ne s'applique pas, le runner ne demarre pas.
@@ -48,7 +48,14 @@ def main():
     ouverts = [a for a in [passage, *TEMOINS] if not refuse(a)]
     if ouverts:
         print("Reseau local joignable : " + ", ".join(ouverts), file=sys.stderr)
-    return 1 if ouverts else 0
+        return 1
+    # Sans DNS, le runner demarrerait puis resterait muet, jobs en attente.
+    try:
+        socket.getaddrinfo("github.com", 443)
+    except OSError as e:
+        print(f"Nom github.com introuvable : {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

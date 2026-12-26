@@ -9,7 +9,8 @@ After=network-online.target
 User=ci-%i
 Slice=cirunners.slice
 WorkingDirectory=/srv/ci/%i/runner
-# Refus de demarrer si le cloisonnement reseau ne s'applique pas a ce service.
+# Refus de demarrer si le cloisonnement reseau ne s'applique pas a ce service, ou
+# si GitHub n'y est pas joignable.
 ExecStartPre=/usr/bin/python3 /opt/ci-runner/reseau_bloque.py
 ExecStart=/bin/bash ./bin/runsvc.sh
 Environment=HOME=/srv/ci/%i
@@ -34,7 +35,11 @@ RestrictSUIDSGID=yes
 RestrictRealtime=yes
 LockPersonality=yes
 # Points de contact entre WSL et Windows, s'ils existent.
-InaccessiblePaths=-/mnt -/run/WSL -/usr/lib/wsl
+InaccessiblePaths=-/run/WSL -/usr/lib/wsl
+# /mnt est vide pour le service, sauf la configuration DNS : sous WSL,
+# /etc/resolv.conf est un lien vers ce fichier.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl/resolv.conf
 
 [Install]
 WantedBy=multi-user.target
