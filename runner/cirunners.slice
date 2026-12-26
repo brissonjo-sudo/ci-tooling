@@ -1,0 +1,16 @@
+# Limites communes a tous les runners : le PC reste utilisable pendant un job,
+# et le code execute n'atteint ni Windows ni les appareils de la maison.
+[Unit]
+Description=Runners GitHub Actions
+
+[Slice]
+CPUWeight=50
+CPUQuota=800%
+MemoryMax=12G
+TasksMax=4096
+
+# 10.255.255.254 est le relais DNS de WSL ; la regle la plus permissive gagne.
+IPAddressAllow=localhost
+IPAddressAllow=10.255.255.254
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10
+IPAddressDeny=fc00::/7 fe80::/10

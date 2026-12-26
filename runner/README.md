@@ -1,0 +1,102 @@
+# Runner personnel
+
+Exécute les jobs GitHub Actions des dépôts **privés** sur un PC Windows, dans une
+distribution WSL dédiée. Les minutes ne sont alors plus décomptées du quota.
+
+## Installer
+
+Prérequis : Windows 11 avec WSL 2.4.4 ou plus récent (`wsl --version`).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File runner\installer.ps1
+```
+
+Le script crée la distribution `ci-runner`, vérifie son cloisonnement, puis demande
+un jeton pour GuardIAn, le dépôt pilote. Il ouvre la bonne page GitHub : le jeton est
+la valeur qui suit `--token`, valable une heure. Relancer le script est sans danger,
+un dépôt déjà enregistré est laissé tel quel.
+
+Une fois l'essai concluant, ajouter les autres dépôts :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Depots my-personal-digital-space,Korpus-PM
+```
+
+Ensuite, dans chaque dépôt enregistré, `Settings` → `Secrets and variables` → `Actions` →
+`Variables`, créer `CI_RUNNER` avec la valeur `maison`.
+
+## L'interrupteur `CI_RUNNER`
+
+| Variable | Effet |
+| --- | --- |
+| `maison` | Les jobs vont sur le PC. |
+| absente | Les jobs vont chez GitHub. |
+
+La règle est la même dans tous les workflows de tests :
+
+```yaml
+runs-on: ${{ github.event.repository.private && vars.CI_RUNNER || 'ubuntu-latest' }}
+```
+
+La condition `private` est un verrou : si le dépôt devient public, les jobs
+repartent chez GitHub. Sinon, n'importe qui pourrait ouvrir une PR et exécuter du
+code sur le PC. Comme une PR peut modifier un workflow, le PC refait le contrôle
+avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le job est
+refusé. Avant de
+rendre un dépôt public, retirer malgré tout son runner.
+
+**PC éteint** : les jobs attendent, puis échouent au bout de 24 heures. Pour une
+longue absence, supprimer la variable.
+
+## Ce qui reste chez GitHub
+
+La relecture automatique des PR : elle détient la clé Gemini et le droit de commenter.
+
+Les jobs qui détiennent un accès de production ne doivent jamais tourner sur la
+machine qui exécute le code des PR : migrations Supabase et publication Pages. Ils
+ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
+
+## Cloisonnement
+
+| Risque | Mesure |
+| --- | --- |
+| Lire les fichiers Windows | Disques non montés, lancement de programmes Windows coupé, `/mnt` vide pour les services, hors configuration DNS. |
+| Atteindre le PC, la box ou un appareil de la maison | Adresses privées bloquées par systemd. Chaque service vérifie ce blocage avant de démarrer, et refuse de démarrer s'il est absent. |
+| Passer d'un dépôt à l'autre | Un compte Linux par dépôt, dossier en accès exclusif. |
+| Devenir administrateur | Ni `sudo` ni élévation possible. |
+| Laisser des traces pour le job suivant | `nettoyer.sh` vide l'espace de travail et les outils avant chaque job. |
+| Saturer le PC | 8 fils de calcul et 12 Go de mémoire au plus, pour tous les runners réunis. |
+
+Ces mesures réduisent le risque sans l'annuler. Les distributions WSL partagent un
+même noyau. Le runner est persistant : ses propres fichiers et les caches de
+téléchargement d'un dépôt survivent d'un job à l'autre, donc une PR malveillante
+pourrait atteindre les jobs suivants **du même dépôt**, secrets compris. N'enregistrer que des dépôts dont on maîtrise les contributeurs.
+
+## Entretien
+
+```powershell
+# État des services
+wsl -d ci-runner -u root systemctl status "ci-runner@*"
+
+# Journal d'un runner
+wsl -d ci-runner -u root journalctl -u ci-runner@guardian -n 50
+
+# Contrôler le cloisonnement
+wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh verifier
+
+# Tout retirer du PC (retirer aussi le runner dans les réglages GitHub du dépôt)
+powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Desinstaller
+```
+
+Le runner se met à jour seul, Ubuntu aussi pour ses correctifs de sécurité. Un
+nouveau module système exigé par Playwright s'ajoute dans `PAQUETS`
+(`preparer.sh`), puis on relance `installer.ps1`.
+
+## Choix écartés
+
+- **Un runner commun aux trois dépôts** : possible seulement dans une organisation
+  GitHub, pas sur un compte personnel.
+- **Rester chez GitHub en filtrant les jobs inutiles** : réduit la consommation
+  sans la supprimer.
+- **Une machine neuve à chaque job** : plus sûr, mais demande de conserver sur le PC
+  un jeton GitHub avec droits d'administration sur les dépôts.
