@@ -8,7 +8,8 @@ on:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    # Meme machine que la relecture (auto-review.yml), pour detecter ici un outil manquant.
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

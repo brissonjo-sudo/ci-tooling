@@ -42,10 +42,12 @@ jobs:
     # Une PR en brouillon n'est pas relue ; elle l'est des qu'elle passe en
     # "prete a relire", si le depot appelant ecoute ready_for_review.
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    # Machine a un seul coeur, trois fois moins chere : ce job passe son temps a
+    # attendre les reponses des modeles. GitHub y coupe tout job a 15 minutes.
+    runs-on: ubuntu-slim
     # Pire cas : plusieurs modeles avec retries (5 + 20 s)
     # et appels de 120 s, plus la verification. Au-dela, quelque chose ne va pas.
-    timeout-minutes: 15
+    timeout-minutes: 14
     # Un seul run par PR : un nouveau push annule le precedent.
     concurrency:
       group: auto-review-${{ github.repository }}-${{ github.event.pull_request.number }}
