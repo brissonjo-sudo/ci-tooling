@@ -7,35 +7,49 @@
 # Regle : un inventaire impossible vaut refus. Une liste vide ne prouve rien tant
 # que la commande qui la produit peut avoir echoue.
 
-# Le job ne doit avoir aucun moyen de sortir du service. Arguments facultatifs
-# pour les essais : socket du bus systeme, dossier des sessions persistantes.
+# Le job ne doit avoir aucun moyen de sortir du service, et aucune session du
+# compte ne doit exister hors de lui. Arguments facultatifs pour les essais :
+# socket du bus systeme, dossier des sessions persistantes, racine des cgroups.
 attester_cloisonnement() {
   local compte=$1 bus=${2:-/run/dbus/system_bus_socket} linger=${3:-/var/lib/systemd/linger}
+  local cgroups=${4:-/sys/fs/cgroup} uid tranche
+  uid=$(id -u) || return 1
   [[ ! -S $bus ]] || { echo "Le bus systeme est visible : unite non appliquee." >&2; return 1; }
   [[ ! -e $linger/$compte ]] || { echo "Session persistante ouverte pour $compte." >&2; return 1; }
+  for tranche in "$cgroups/user.slice/user-$uid.slice" "$cgroups/systemd/user.slice/user-$uid.slice"; do
+    [[ ! -d $tranche ]] || { echo "Session utilisateur ouverte pour $compte." >&2; return 1; }
+  done
 }
 
-# Fichiers cgroup.procs du service courant.
-listes_du_service() {
-  sed -n 's|^0::\(.*\.service\)$|/sys/fs/cgroup\1/cgroup.procs|p
-          s|^[0-9]*:name=systemd:\(.*\.service\)$|/sys/fs/cgroup/systemd\1/cgroup.procs|p' /proc/self/cgroup
+# Dossiers cgroup du service courant, selon la hierarchie montee.
+dossiers_du_service() {
+  sed -n 's|^0::\(.*\.service\)$|/sys/fs/cgroup\1|p
+          s|^[0-9]*:name=systemd:\(.*\.service\)$|/sys/fs/cgroup/systemd\1|p' /proc/self/cgroup
 }
 
-# Numeros des processus du compte. La liste du cgroup complete /proc : le
-# service ne voit pas dans /proc un processus qui s'est rendu inobservable
-# (ssh-agent le fait). /proc complete le cgroup : il montre aussi un processus
-# du compte lance hors du service.
+# Numeros des processus du compte, pris a deux sources dont chacune doit
+# repondre sans erreur et contenir ce script :
+# - le cgroup du service, sous-groupes compris, seul a montrer un processus qui
+#   s'est rendu inobservable dans /proc (ssh-agent le fait) ;
+# - pgrep, seul a montrer un processus du compte lance hors du service.
+# Un processus a la fois hors service et inobservable echappe aux deux : c'est
+# le cloisonnement, et non cet inventaire, qui doit l'empecher.
 candidats() {
-  local fichier contenu liste='' dossier
-  for fichier in $(listes_du_service); do
-    contenu=$(cat "$fichier" 2>/dev/null) && liste+="$contenu"$'\n'
+  local moi dossiers dossier fichiers fichier contenu service='' compte
+  moi=$(id -u) || return 1
+  dossiers=$(dossiers_du_service) || return 1
+  for dossier in $dossiers; do
+    [[ -d $dossier ]] || continue  # hierarchie non montee
+    fichiers=$(find "$dossier" -name cgroup.procs) || { echo "Cgroup du service illisible." >&2; return 1; }
+    for fichier in $fichiers; do
+      contenu=$(cat "$fichier") || { echo "Cgroup du service illisible." >&2; return 1; }
+      service+="$contenu"$'\n'
+    done
   done
-  # Temoin : un inventaire complet contient au moins ce script.
-  grep -qx "$$" <<< "$liste" || { echo "Inventaire des processus du service indisponible." >&2; return 1; }
-  for dossier in /proc/[0-9]*; do
-    [[ -O $dossier ]] && liste+="${dossier#/proc/}"$'\n'
-  done
-  printf '%s' "$liste"
+  grep -qx "$$" <<< "$service" || { echo "Inventaire du service indisponible." >&2; return 1; }
+  compte=$(pgrep -u "$moi") || { echo "Inventaire du compte indisponible." >&2; return 1; }
+  grep -qx "$$" <<< "$compte" || { echo "Inventaire du compte incomplet." >&2; return 1; }
+  printf '%s\n%s\n' "$service" "$compte"
 }
 
 # "etat parent" d'un processus, lus dans /proc. Echoue s'il est illisible.

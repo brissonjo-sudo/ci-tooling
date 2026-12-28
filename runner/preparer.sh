@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Prepare la distribution WSL dediee aux runners. Appele par installer.ps1.
 #
+#   preparer.sh arreter     arrete et desactive les runners, avant toute modification
 #   preparer.sh isoler      coupe l'acces a Windows (relancer la distribution ensuite)
-#   preparer.sh installer   paquets, runner verifie, services et cloisonnement reseau
-#   preparer.sh verifier    controle que le cloisonnement est effectif
+#   preparer.sh installer   paquets, runner, services ; laisse les runners arretes
+#   preparer.sh verifier    controle le cloisonnement ; arrete les runners s'il est ouvert
+#   preparer.sh demarrer    remet en service, apres controles et recette validee
+#   preparer.sh valider     note que la recette du PC a reussi, puis demarre
+#   preparer.sh validee     reussit si la recette vaut pour les fichiers installes
 set -euo pipefail
 
 BASE=/opt/ci-runner
@@ -48,6 +52,7 @@ CONF
 
 installer() {
   systemctl is-system-running --wait >/dev/null || true  # fin du demarrage
+  arreter_runners
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
   apt-get install -yq --no-install-recommends "${PAQUETS[@]}"
@@ -59,7 +64,6 @@ installer() {
     echo "$RUNNER_SHA256  $archive" | sha256sum --check
   fi
 
-  arreter_runners  # aucun job pendant qu'on change le cloisonnement
   install -d -m 755 /srv/ci
   install -m 644 "$BASE/cirunners.slice" "$BASE/ci-runner@.service" /etc/systemd/system/
   chmod 755 "$BASE"/*.sh
@@ -67,32 +71,77 @@ installer() {
   systemctl daemon-reload
   session_impossible \
     || { echo "ECHEC : un compte ci-* peut ouvrir une session. Runners laisses arretes." >&2; return 1; }
-  demarrer_runners
 }
 
-# En cas d'echec plus loin, les runners restent arretes.
-arreter_runners() {
-  local actifs
-  systemctl stop 'ci-runner@*.service'
-  actifs=$(systemctl list-units --no-legend --state=active,activating,deactivating,reloading 'ci-runner@*.service')
-  [[ -z $actifs ]] || { echo "ECHEC : runner encore actif : $actifs" >&2; return 1; }
-}
-
-demarrer_runners() {
-  local lien
-  for lien in /etc/systemd/system/multi-user.target.wants/ci-runner@*.service; do
-    [[ -L $lien ]] || continue
-    systemctl restart "${lien##*/}"
-  done
-}
-
-# Aucun processus ni session persistante ne reste au compte $1.
-compte_au_repos() {
+# Aucun processus ne reste au compte $1.
+sans_processus() {
   local code=0
   pkill -9 -u "$1" || true  # le controle qui suit fait foi
   sleep 1
   pgrep -u "$1" >/dev/null || code=$?
-  [[ $code -eq 1 && ! -e /var/lib/systemd/linger/$1 ]]
+  [[ $code -eq 1 ]]
+}
+
+# Ni processus ni session persistante.
+compte_au_repos() {
+  sans_processus "$1" && [[ ! -e /var/lib/systemd/linger/$1 ]]
+}
+
+# Arrete et desactive tous les runners : aucun ne repart, meme apres un
+# redemarrage, tant que "demarrer" n'a pas reussi. Echoue si ce n'est pas constate.
+arreter_runners() {
+  local lien actifs comptes compte
+  [[ -d /run/systemd/system ]] || return 0  # sans systemd, aucun service ne tourne
+  systemctl stop 'ci-runner@*.service' || return 1
+  for lien in /etc/systemd/system/multi-user.target.wants/ci-runner@*.service; do
+    [[ -L $lien ]] || continue
+    systemctl disable "${lien##*/}" || return 1
+  done
+  actifs=$(systemctl list-units --no-legend --state=active,activating,deactivating,reloading 'ci-runner@*.service') \
+    || return 1
+  [[ -z $actifs ]] || { echo "ECHEC : runner encore actif : $actifs" >&2; return 1; }
+  ! compgen -G '/etc/systemd/system/multi-user.target.wants/ci-runner@*.service' >/dev/null \
+    || { echo "ECHEC : un runner repartirait au redemarrage." >&2; return 1; }
+  comptes=$(getent passwd | cut -d: -f1) || return 1
+  for compte in $comptes; do
+    [[ $compte == ci-* ]] || continue
+    sans_processus "$compte" || { echo "ECHEC : $compte garde un processus." >&2; return 1; }
+  done
+}
+
+# Empreinte de ce que la recette du PC eprouve.
+empreinte() {
+  (cd "$BASE" && sha256sum nettoyer.sh purger.sh enregistrer.sh preparer.sh reseau_bloque.py \
+    cirunners.slice 'ci-runner@.service')
+}
+
+validee() {
+  local actuelle
+  actuelle=$(empreinte) && [[ -f $BASE/recette && $actuelle == "$(cat "$BASE/recette")" ]]
+}
+
+# Seul chemin de remise en service des runners deja enregistres.
+demarrer() {
+  local reference nom
+  verifier || return 1
+  if ! validee; then
+    echo "Runners existants laisses arretes : jouer la recette (README.md), puis preparer.sh valider."
+    return 0
+  fi
+  for reference in "$BASE"/depots/*; do
+    [[ -f $reference ]] || continue
+    nom=${reference##*/}
+    [[ -f /srv/ci/$nom/runner/.runner ]] || { echo "ci-runner@$nom : non enregistre, ignore."; continue; }
+    systemctl enable --now "ci-runner@$nom" || { arreter_runners; return 1; }
+  done
+}
+
+valider() {
+  local actuelle
+  verifier || return 1
+  actuelle=$(empreinte) || return 1
+  echo "$actuelle" > "$BASE/recette"
+  demarrer
 }
 
 # Vrai si polkit refuse effectivement une session a un compte ci-*. La presence de
@@ -157,7 +206,7 @@ verifier() {
   fi
   # Cloisonnement ouvert : les runners sont mis hors service.
   if [[ $ouvert -eq 1 ]]; then
-    systemctl stop 'ci-runner@*.service'
+    arreter_runners || echo "ECHEC : arret des runners non constate." >&2
     echec=1
   fi
   [[ $echec -eq 0 ]] && echo "Cloisonnement verifie : ni disques Windows, ni reseau local."
@@ -166,6 +215,7 @@ verifier() {
 
 [[ $EUID -eq 0 ]] || { echo "A lancer en root." >&2; exit 1; }
 case "${1:-}" in
-  isoler|installer|verifier) "$1" ;;
-  *) echo "Usage : preparer.sh isoler|installer|verifier" >&2; exit 2 ;;
+  arreter) systemctl is-system-running --wait >/dev/null || true; arreter_runners ;;
+  isoler|installer|verifier|demarrer|valider|validee) "$1" ;;
+  *) echo "Usage : preparer.sh arreter|isoler|installer|verifier|demarrer|valider|validee" >&2; exit 2 ;;
 esac

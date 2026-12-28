@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Essai de bout en bout dans un conteneur systemd jetable : vraie unite, vrais
-# scripts, faux programme runner. A lancer a la main sur une machine avec Docker.
-# Ne remplace pas la recette sur le PC (voir README.md) : ni WSL, ni vrai runner,
-# et le filtre reseau (ExecStartPre) est neutralise.
+# scripts, toute la sequence d'installation et de mise a jour. A lancer a la main
+# sur une machine avec Docker. Ne remplace pas la recette sur le PC (voir
+# README.md) : ni WSL, ni vrai programme runner, et le controle du filtre reseau
+# est simule. Les paquets et le telechargement du runner sont simules aussi.
 #
 #   bash runner/essai_conteneur.sh             construit l'image puis essaie
 #   IMAGE=mon-image bash runner/essai_conteneur.sh
@@ -30,12 +31,16 @@ ok() { echo "OK    $1"; }
 echec() { echo "ECHEC $1" >&2; exit 1; }
 verifie() { if dans "$2" >/dev/null 2>&1; then ok "$1"; else echec "$1"; fi; }
 
-# Installation : les scripts du depot, un faux curl (depot "prive") et une fausse
-# archive de runner dont config.sh ne contacte personne.
-dans 'mkdir -p /opt/ci-runner /etc/systemd/system/ci-runner@.service.d /essai/paquet/bin /essai/faux'
-for f in enregistrer.sh nettoyer.sh purger.sh preparer.sh cirunners.slice 'ci-runner@.service'; do
-  docker cp "$ici/$f" "$nom:/opt/ci-runner/$f"
-done
+dans 'mkdir -p /opt/ci-runner /essai/paquet/bin /essai/faux'
+# Ce que fait installer.ps1 : copier les fichiers du depot.
+copier() { for f in "$@"; do docker cp "$ici/$f" "$nom:/opt/ci-runner/$f"; done; }
+autres=(enregistrer.sh nettoyer.sh purger.sh cirunners.slice 'ci-runner@.service')
+copier preparer.sh "${autres[@]}"
+# Le controle du filtre reseau est simule : ouvert si /essai/reseau-ouvert existe.
+docker exec -i "$nom" bash -c 'cat > /opt/ci-runner/reseau_bloque.py' <<'PY'
+import os, sys
+sys.exit(1 if os.path.exists("/essai/reseau-ouvert") else 0)
+PY
 docker exec -i "$nom" bash -c 'cat > /essai/paquet/bin/runsvc.sh' <<'FAUX'
 #!/bin/bash
 # Faux runner : un job a la fois, depose dans file/.
@@ -62,30 +67,40 @@ while true; do
   sleep 0.2
 done
 FAUX
+# Faux apt-get, curl (depot "prive") et empreinte du runner ; fausse archive dont
+# config.sh ne contacte personne.
 dans '
   set -e
+  printf "#!/bin/sh\ntest ! -e /essai/apt-echec\n" > /usr/local/bin/apt-get
   printf "#!/bin/sh\necho 404\n" > /usr/local/bin/curl
+  printf "#!/bin/sh\ncase \"\$*\" in *--check*) exit 0;; esac\nexec /usr/bin/sha256sum \"\$@\"\n" > /usr/local/bin/sha256sum
   printf "#!/bin/sh\necho {\\\"gitHubUrl\\\": \\\"https://github.com/a/b\\\"} > .runner\n" > /essai/paquet/config.sh
-  chmod +x /usr/local/bin/curl /essai/paquet/config.sh
-  tar -czf /opt/ci-runner/runner.tar.gz -C /essai/paquet .
-  chmod 755 /opt/ci-runner/*.sh
-  cp /opt/ci-runner/cirunners.slice /opt/ci-runner/ci-runner@.service /etc/systemd/system/
-  printf "[Service]\nExecStartPre=\n" > /etc/systemd/system/ci-runner@.service.d/essai.conf
-  systemctl daemon-reload'
+  chmod 755 /essai /usr/local/bin/apt-get /usr/local/bin/curl /usr/local/bin/sha256sum /essai/paquet/config.sh
+  tar -czf /opt/ci-runner/runner.tar.gz -C /essai/paquet .'
+preparer() { dans "bash /opt/ci-runner/preparer.sh $1"; }
+arretes() { dans '! systemctl is-active --quiet ci-runner@b && ! systemctl is-enabled --quiet ci-runner@b'; }
+redemarrer() {  # comme "wsl --terminate" puis une nouvelle session
+  docker restart "$nom" >/dev/null
+  for _ in {1..60}; do dans 'systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && break; sleep 1; done
+  sleep 2
+}
 
 # Les fonctions d installation, sans le reste de preparer.sh (apt, telechargement).
-prep='set -euo pipefail; eval "$(sed -n "/^# En cas d.echec plus loin/,/^# Lance une commande/p" /opt/ci-runner/preparer.sh)"'
+prep='set -euo pipefail; eval "$(sed -n "/^# Aucun processus ne reste au compte/,/^# Lance une commande/p" /opt/ci-runner/preparer.sh)"'
 enregistrer='echo jeton | bash /opt/ci-runner/enregistrer.sh a/b maison'
 
-verifie "regle polkit posee, aucune session restante" "$prep; fermer_sessions"
+preparer arreter || echec "arret sur une distribution neuve"; ok "arret sur une distribution neuve"
+preparer isoler || echec "isoler"
+preparer installer >/dev/null || echec "installation"; ok "installation"
+preparer demarrer >/dev/null || echec "demarrer sans runner"
 verifie "session refusee a un compte ci-*" "$prep; session_impossible"
 verifie "sans la regle, l essai de session est detecte" \
   "mv /etc/polkit-1/rules.d/10-ci-runner.rules /essai/regle && systemctl restart polkit && { $prep; ! session_impossible; }"
 dans 'mv /essai/regle /etc/polkit-1/rules.d/10-ci-runner.rules; systemctl restart polkit'
 
-verifie "enregistrement neuf" "$enregistrer"
+verifie "enregistrement d un depot d essai" "$enregistrer"
 dans 'sleep 2'
-verifie "service actif" 'systemctl is-active ci-runner@b'
+verifie "runner d essai actif" 'systemctl is-active ci-runner@b'
 A=/srv/ci/b/runner
 
 deposer() {  # nom, contenu
@@ -112,6 +127,10 @@ for t in shm msg sem; do [ "$(wc -l < /proc/sysvipc/$t)" = 1 ] || { echo "RESTE 
 pgrep -f "sleep (1111|2222)|tmp/revient|time.sleep" && reste=1
 touch "$HOME/runner/passe"
 exit $reste'
+
+preparer valider >/dev/null || echec "validation de la recette"; ok "recette validee : runner en service"
+redemarrer
+verifie "runner valide reparti apres redemarrage" 'systemctl is-active ci-runner@b'
 
 jouer salir "$salir"
 reussi salir || echec "job legitime refuse"; ok "job legitime execute"
@@ -153,12 +172,42 @@ verifie "arret du service en echec : refus" \
 dans 'rm /essai/faux/systemctl; printf "#!/bin/sh\nexit 0\n" > /essai/faux/pgrep; chmod +x /essai/faux/pgrep'
 verifie "processus restant : refus" \
   "! { echo jeton | PATH=/essai/faux:\$PATH bash /opt/ci-runner/enregistrer.sh a/b maison; } && $temoin && test -L /srv/ci/b/runner"
-verifie "installation : processus restant detecte" "$prep; PATH=/essai/faux:\$PATH; ! compte_au_repos ci-b"
+verifie "installation : processus restant detecte" "$prep; PATH=/essai/faux:\$PATH; ! sans_processus ci-b"
 dans 'rm /essai/faux/pgrep; mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/ci-b'
 verifie "session persistante : refus" "! { $enregistrer; } && $temoin && test -L /srv/ci/b/runner"
 dans 'rm /var/lib/systemd/linger/ci-b'
 verifie "lien laisse par un job : dossier recree, cible intacte" \
   "$enregistrer && $temoin && test -d /srv/ci/b/runner && ! test -L /srv/ci/b/runner"
 dans 'printf "#!/bin/sh\nif [ \"\$1\" = stop ]; then exit 1; fi\nexec /usr/bin/systemctl \"\$@\"\n" > /essai/faux/systemctl; chmod +x /essai/faux/systemctl'
-verifie "installation : arret en echec detecte" "$prep; PATH=/essai/faux:\$PATH; ! ( arreter_runners )"
+verifie "arret en echec detecte" "$prep; PATH=/essai/faux:\$PATH; ! ( arreter_runners )"
+dans 'rm /essai/faux/systemctl'
+
+# Toute la sequence d une mise a jour : arret, copie, redemarrage, installation,
+# controles, recette. Les runners ne repartent qu a la derniere etape.
+preparer valider >/dev/null || echec "remise en service"
+preparer arreter || echec "arret avant mise a jour"
+arretes || echec "runner non arrete ou non desactive"; ok "mise a jour : arretes avant toute copie"
+redemarrer
+arretes || echec "runner reparti au redemarrage"; ok "mise a jour : arretes apres redemarrage"
+copier "${autres[@]}"
+dans 'echo "# nouvelle version" >> /opt/ci-runner/purger.sh; touch /essai/apt-echec'
+if preparer installer >/dev/null 2>&1; then echec "installation en echec acceptee"; fi
+redemarrer
+arretes || echec "runner reparti apres une installation en echec"; ok "etape en echec : arretes, meme apres redemarrage"
+dans 'rm /essai/apt-echec'
+preparer installer >/dev/null || echec "installation"
+arretes || echec "installer a redemarre un runner"; ok "installation : arretes jusqu aux controles"
+preparer demarrer >/dev/null || echec "demarrer"
+arretes || echec "runner reparti sans recette"; ok "fichiers modifies : arretes faute de recette"
+verifie "runner existant non relance par un reenregistrement" "$enregistrer"
+arretes || echec "enregistrer.sh a relance un runner sans recette"
+dans 'touch /essai/reseau-ouvert'
+if preparer valider >/dev/null 2>&1; then echec "validation acceptee reseau ouvert"; fi
+arretes || echec "runner reparti reseau ouvert"; ok "controle en echec : validation refusee, arretes"
+dans 'rm /essai/reseau-ouvert'
+preparer valider >/dev/null || echec "validation"
+verifie "controles et recette reussis : en service" 'systemctl is-active ci-runner@b && systemctl is-enabled ci-runner@b'
+dans 'touch /essai/reseau-ouvert'
+if preparer verifier >/dev/null 2>&1; then echec "cloisonnement ouvert accepte"; fi
+arretes || echec "runner actif avec un cloisonnement ouvert"; ok "cloisonnement ouvert : mis hors service"
 echo "essai en conteneur OK"

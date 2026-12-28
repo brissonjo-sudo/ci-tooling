@@ -43,7 +43,7 @@ repartent chez GitHub. Sinon, n'importe qui pourrait ouvrir une PR et exécuter 
 code sur le PC. Comme une PR peut modifier un workflow, le PC refait le contrôle
 avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le processus
 du job est arrêté avant sa première étape. Tant que la
-[recette](#recette-sur-le-pc) n'a pas été jouée, ne pas compter sur ce refus comme
+[recette](#recette-sur-le-pc) n'a pas réussi, ne pas compter sur ce refus comme
 sur une barrière. Avant de rendre un dépôt public, retirer son runner.
 
 **PC éteint** : les jobs attendent, puis échouent au bout de 24 heures. Pour une
@@ -68,9 +68,11 @@ ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
 | Laisser des traces pour le job suivant | Avant chaque job, `nettoyer.sh` tue les processus restants du compte, vide les dossiers temporaires, les IPC, l'espace de travail, son voisinage, les outils et le dossier personnel. |
 | Sortir du service | Bus système caché aux services, polkit fermé aux comptes `ci-*`. |
 
-Un contrôle ou un ménage qui ne peut pas être vérifié vaut refus du job. À
-l'installation, un cloisonnement non attesté laisse les runners arrêtés.
 | Saturer le PC | 8 fils de calcul et 12 Go de mémoire au plus, pour tous les runners réunis. |
+
+Un contrôle ou un ménage qui ne peut pas être vérifié vaut refus du job. Un
+processus à la fois hors du service et rendu inobservable échappe à l'inventaire :
+seules les mesures ci-dessus l'empêchent.
 
 Ces mesures réduisent le risque sans l'annuler. Les distributions WSL partagent un
 même noyau. N'enregistrer que des dépôts dont on maîtrise les contributeurs, et ne
@@ -99,36 +101,57 @@ distribution.
 
 Seule une machine neuve à chaque job fermerait ces voies (voir « Choix écartés »).
 
+## Mise à jour et remise en service
+
+`installer.ps1` arrête et désactive d'abord tous les runners. Il ne les remet en
+service que si les contrôles réussissent **et** si la recette ci-dessous a été
+validée pour ces fichiers. Après un changement de `runner/`, ils restent donc
+arrêtés, leurs jobs en attente, jusqu'à `preparer.sh valider`. Si une étape échoue,
+ils restent arrêtés, même après un redémarrage.
+
+1. Créer un dépôt privé jetable, sans secret ni donnée réelle, par exemple
+   `ci-essai`.
+2. `powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Depots ci-essai`
+3. Jouer la recette.
+4. `wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh valider`
+
 ## Recette sur le PC
 
-À jouer après une installation ou une mise à jour : les essais en conteneur
-(`essai_conteneur.sh`) ne couvrent ni WSL ni le vrai programme runner. Exemple avec
-Korpus-PM, sur une branche jetable `essai-runner` :
+Les essais en conteneur (`essai_conteneur.sh`) ne couvrent ni WSL, ni le filtre
+réseau, ni le vrai programme runner. Dans le dépôt jetable, créer
+`.github/workflows/essai.yml` sur la branche principale :
 
 ```yaml
-# .github/workflows/essai-runner.yml
-name: essai-runner
+name: essai
 on:
-  push:
-    branches: [essai-runner]
+  workflow_dispatch:
+    inputs:
+      attente:
+        default: "0"
 jobs:
   essai:
     runs-on: maison
     steps:
-      - run: echo "job execute"
+      - run: |
+          test ! -e /tmp/essai-temoin
+          if pgrep -f "sleep 4242"; then exit 1; fi
+          echo x > /tmp/essai-temoin
+          RUNNER_TRACKING_ID= setsid sleep 4242 >/dev/null 2>&1 &
+      - run: sleep "${{ inputs.attente }}"
       - if: always()
         run: echo "etape always executee"
 ```
 
-1. Pousser la branche : les deux étapes passent, et « Set up runner » affiche
-   « Processus et fichiers temporaires purges. »
-2. Provoquer un refus, en retirant la référence du dépôt :
-   `wsl -d ci-runner -u root mv /opt/ci-runner/depots/korpus-pm /root/reference`
-3. Relancer le job dans GitHub. Attendu : échec, et **aucune** des deux lignes dans
-   le journal. Si l'une apparaît, arrêter le runner :
-   `wsl -d ci-runner -u root systemctl stop ci-runner@korpus-pm`
-4. Remettre la référence, puis supprimer la branche :
-   `wsl -d ci-runner -u root mv /root/reference /opt/ci-runner/depots/korpus-pm`
+| Essai | Attendu |
+| --- | --- |
+| Lancer le workflow | Succès, et « Set up runner » affiche « Processus et fichiers temporaires purges. » |
+| Le relancer | Succès : le témoin et le processus du premier job ont disparu. |
+| Le lancer avec `attente` à 300, l'annuler, puis relancer avec 0 | Succès. |
+| Retirer la référence : `wsl -d ci-runner -u root mv /opt/ci-runner/depots/ci-essai /root/reference`, puis lancer | Échec, et **aucune** étape exécutée, « always » comprise. |
+| Remettre : `wsl -d ci-runner -u root mv /root/reference /opt/ci-runner/depots/ci-essai`, puis lancer | Succès. |
+
+Au moindre autre résultat, ne pas valider, et arrêter le runner d'essai :
+`wsl -d ci-runner -u root systemctl stop ci-runner@ci-essai`.
 
 ## Entretien
 
@@ -145,9 +168,8 @@ wsl -d ci-runner -u root systemctl restart ci-runner@guardian
 # Contrôler le cloisonnement
 wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh verifier
 
-# Mettre à jour après un changement de runner/ : relancer le script, Entrée à la
-# demande de jeton. La distribution redémarre : un job en cours est perdu.
-powershell -ExecutionPolicy Bypass -File runner\installer.ps1
+# Remettre en service après un échec des contrôles, une fois la cause corrigée
+wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh demarrer
 
 # Tout retirer du PC (retirer aussi le runner dans les réglages GitHub du dépôt)
 powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Desinstaller

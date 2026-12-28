@@ -53,7 +53,12 @@ fi
 if [[ -f "$reference" && -d "$maison/runner" && ! -L "$maison/runner" \
   && -f "$maison/runner/.runner" && ! -L "$maison/runner/.runner" ]]; then
   echo "$depot : deja enregistre."
-  systemctl enable --now "ci-runner@$nom"
+  # Un runner existant ne repart qu'avec une recette validee.
+  if bash "$(dirname "$0")/preparer.sh" validee; then
+    systemctl enable --now "ci-runner@$nom"
+  else
+    echo "$depot : laisse arrete, recette non validee."
+  fi
   exit 0
 fi
 
