@@ -59,14 +59,53 @@ installer() {
     echo "$RUNNER_SHA256  $archive" | sha256sum --check
   fi
 
+  arreter_runners  # aucun job pendant qu'on change le cloisonnement
   install -d -m 755 /srv/ci
   install -m 644 "$BASE/cirunners.slice" "$BASE/ci-runner@.service" /etc/systemd/system/
   chmod 755 "$BASE"/*.sh
   fermer_sessions
   systemctl daemon-reload
-  # Un service deja demarre garde son ancien cloisonnement jusqu'au redemarrage.
-  systemctl try-restart 'ci-runner@*.service' \
-    || echo "ATTENTION : un runner n'a pas redemarre, voir systemctl status." >&2
+  session_impossible \
+    || { echo "ECHEC : un compte ci-* peut ouvrir une session. Runners laisses arretes." >&2; return 1; }
+  demarrer_runners
+}
+
+# En cas d'echec plus loin, les runners restent arretes.
+arreter_runners() {
+  local actifs
+  systemctl stop 'ci-runner@*.service'
+  actifs=$(systemctl list-units --no-legend --state=active,activating,deactivating,reloading 'ci-runner@*.service')
+  [[ -z $actifs ]] || { echo "ECHEC : runner encore actif : $actifs" >&2; return 1; }
+}
+
+demarrer_runners() {
+  local lien
+  for lien in /etc/systemd/system/multi-user.target.wants/ci-runner@*.service; do
+    [[ -L $lien ]] || continue
+    systemctl restart "${lien##*/}"
+  done
+}
+
+# Aucun processus ni session persistante ne reste au compte $1.
+compte_au_repos() {
+  local code=0
+  pkill -9 -u "$1" || true  # le controle qui suit fait foi
+  sleep 1
+  pgrep -u "$1" >/dev/null || code=$?
+  [[ $code -eq 1 && ! -e /var/lib/systemd/linger/$1 ]]
+}
+
+# Vrai si polkit refuse effectivement une session a un compte ci-*. La presence de
+# la regle ne le prouve pas : on essaie avec un compte jetable.
+session_impossible() {
+  local temoin=ci-controle-polkit sortie ouverte=0
+  id "$temoin" >/dev/null 2>&1 \
+    || useradd --system --no-create-home --shell /usr/sbin/nologin "$temoin" || return 1
+  sortie=$(LC_ALL=C runuser -u "$temoin" -- loginctl enable-linger "$(id -u "$temoin")" 2>&1) && ouverte=1
+  [[ $ouverte -eq 0 ]] || loginctl disable-linger "$temoin"
+  userdel "$temoin" || true
+  # Un echec pour une autre raison (bus absent, par exemple) ne prouve rien.
+  [[ $ouverte -eq 0 && ( $sortie == *"Access denied"* || $sortie == *"authentication required"* ) ]]
 }
 
 # Interdit aux comptes des runners toute demande a polkit, dont le "linger" qui
@@ -79,13 +118,20 @@ polkit.addRule(function(action, subject) {
 });
 REGLE
   chmod 644 /etc/polkit-1/rules.d/10-ci-runner.rules
-  local temoin compte
+  systemctl try-restart polkit.service
+  local temoin compte comptes
   for temoin in /var/lib/systemd/linger/ci-*; do
     [[ -e "$temoin" ]] || continue
     compte=${temoin##*/}
     echo "ATTENTION : un job avait ouvert une session persistante pour $compte, fermee." >&2
     loginctl disable-linger "$compte"
-    loginctl terminate-user "$compte" 2>/dev/null || true
+    loginctl terminate-user "$compte" 2>/dev/null || true  # controle ci-dessous
+  done
+  comptes=$(getent passwd | cut -d: -f1)
+  for compte in $comptes; do
+    [[ $compte == ci-* ]] || continue
+    compte_au_repos "$compte" \
+      || { echo "ECHEC : $compte garde un processus ou une session." >&2; return 1; }
   done
 }
 
@@ -96,19 +142,23 @@ dans_la_tranche() {
 }
 
 verifier() {
-  local echec=0
+  local echec=0 ouvert=0
   if ls /mnt/c/Windows >/dev/null 2>&1; then
-    echo "ECHEC : les disques Windows sont visibles." >&2; echec=1
+    echo "ECHEC : les disques Windows sont visibles." >&2; ouvert=1
   fi
   if ! dans_la_tranche curl -sS -o /dev/null --max-time 20 https://github.com; then
     echo "ECHEC : GitHub injoignable depuis les runners." >&2; echec=1
   fi
   if ! dans_la_tranche python3 "$BASE/reseau_bloque.py"; then
-    echo "ECHEC : le reseau local reste joignable depuis les runners." >&2; echec=1
+    echo "ECHEC : le reseau local reste joignable depuis les runners." >&2; ouvert=1
   fi
-  if [[ ! -f /etc/polkit-1/rules.d/10-ci-runner.rules ]] \
-    || compgen -G '/var/lib/systemd/linger/ci-*' >/dev/null; then
-    echo "ECHEC : un compte de runner peut ouvrir une session hors de son service." >&2; echec=1
+  if compgen -G '/var/lib/systemd/linger/ci-*' >/dev/null || ! session_impossible; then
+    echo "ECHEC : un compte de runner peut ouvrir une session hors de son service." >&2; ouvert=1
+  fi
+  # Cloisonnement ouvert : les runners sont mis hors service.
+  if [[ $ouvert -eq 1 ]]; then
+    systemctl stop 'ci-runner@*.service'
+    echec=1
   fi
   [[ $echec -eq 0 ]] && echo "Cloisonnement verifie : ni disques Windows, ni reseau local."
   return "$echec"

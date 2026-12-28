@@ -12,15 +12,24 @@
 set -euo pipefail
 
 # Un code d'erreur ne suffit pas a refuser un job : le runner execute encore ses
-# etapes "if: always()". Seul l'arret du processus qui les execute les empeche,
-# et GitHub marque alors le job en echec.
+# etapes "if: always()". Il faut arreter le processus qui les execute. S'il n'est
+# pas reconnu sur le PC, tout ce qu'execute le compte est arrete, runner compris.
 refuser() {
-  [[ $? -ne 0 && $(cat "/proc/$PPID/comm" 2>/dev/null) == Runner.Worker ]] || return 0
-  echo "Job arrete avant sa premiere etape." >&2
-  sleep 3  # le temps que le journal parte
-  kill -9 "$PPID"
+  [[ $? -ne 0 ]] || return 0
+  trap '' INT TERM HUP
+  if [[ $(cat "/proc/$PPID/comm" 2>/dev/null) == Runner.Worker ]]; then
+    echo "Job arrete avant sa premiere etape." >&2
+    sleep 3  # le temps que le journal parte
+    kill -9 "$PPID" && return 0
+  fi
+  if [[ $0 == /opt/ci-runner/* && $EUID -ne 0 ]]; then
+    echo "Processus du job non reconnu : arret du runner." >&2
+    kill -9 -1
+  fi
 }
 trap refuser EXIT
+# Une annulation pendant le menage est aussi un refus.
+trap 'exit 1' INT TERM HUP
 
 # Ecrit par enregistrer.sh, modifiable par root seulement.
 depot=$(cat "$(dirname "$0")/depots/$(basename "$HOME")")
@@ -38,14 +47,19 @@ espace=$(realpath -m -- "${GITHUB_WORKSPACE:?}")
 
 # Processus et fichiers temporaires d'abord, pour que rien ne reecrive derriere le
 # menage. Seulement pour le script installe, sous le compte d'un runner : ailleurs
-# (essais, poste de travail) il viserait la session courante.
-if [[ $(dirname "$0") == /opt/ci-runner && $(id -un) == ci-* ]]; then
+# (essais, poste de travail) il viserait la session courante. L'un sans l'autre est
+# une installation inattendue, donc un refus.
+compte=$(id -un)
+if [[ $compte == ci-* || $0 == /opt/ci-runner/* ]]; then
+  [[ $compte == ci-* && $0 == /opt/ci-runner/* ]] \
+    || { echo "Installation inattendue : $0 sous le compte $compte." >&2; exit 1; }
   # shellcheck source=runner/purger.sh
   . "$(dirname "$0")/purger.sh"
+  attester_cloisonnement "$compte"
   tuer_restes
-  vider_temporaires /tmp /var/tmp /dev/shm /dev/mqueue
-  # Memoire partagee, files et semaphores System V, propres au service.
-  ipcrm --all >/dev/null 2>&1 || true
+  vider_temporaires /tmp /var/tmp /dev/shm
+  [[ ! -d /dev/mqueue ]] || vider_temporaires /dev/mqueue
+  vider_ipc
   echo "Processus et fichiers temporaires purges."
 fi
 
@@ -63,13 +77,17 @@ vider() {
 }
 # Retire tout ce que contient le dossier $1, hors les noms qui suivent.
 retirer_sauf() {
-  local dossier=$1 entree nom
+  local dossier=$1 entree nom laisse exclus=()
   shift
   [[ -d "$dossier" ]] || return 0
+  chmod u+rwx -- "$dossier"
+  for nom; do exclus+=(! -name "$nom"); done
   while IFS= read -r -d '' entree; do
-    for nom; do [[ "${entree##*/}" == "$nom" ]] && continue 2; done
     retirer "$entree"
-  done < <(find "$dossier" -mindepth 1 -maxdepth 1 -print0)
+  done < <(find "$dossier" -mindepth 1 -maxdepth 1 "${exclus[@]}" -print0)
+  # La boucle ignore un echec de find : controler qu'il ne reste rien.
+  laisse=$(find "$dossier" -mindepth 1 -maxdepth 1 "${exclus[@]}" -print)
+  [[ -z $laisse ]] || { echo "Impossible d'effacer : $laisse" >&2; return 1; }
 }
 
 vider "$espace"

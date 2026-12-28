@@ -130,7 +130,8 @@ JOB
 bash -c 'bash "$1" "$2"; code=$?; exit "$code"' _ "$bac/job.sh" "$purger" \
   || echec "purge des processus"
 # Un refus arrete le processus du job, sinon ses etapes "if: always()" tourneraient.
-# Un faux Runner.Worker, copie de bash, tient lieu de ce processus.
+# Un faux Runner.Worker, copie de bash, tient lieu de ce processus. Ce temoin ne
+# prouve pas le comportement du vrai runner : voir la recette du README.
 cp "$(command -v bash)" "$bac/Runner.Worker"
 suite() {  # evenement ; vrai si le faux processus du job a continue
   rm -f -- "$bac/suite"
@@ -141,6 +142,54 @@ suite() {  # evenement ; vrai si le faux processus du job a continue
     "$bac/Runner.Worker" -c 'bash "$1"; touch "$2"' _ "$script" "$bac/suite"; } >/dev/null 2>&1 || true
   [[ -e "$bac/suite" ]]
 }
-suite '{"repository":{"private":true,"full_name":"a/b"}}' || echec "job legitime arrete"
+bon='{"repository":{"private":true,"full_name":"a/b"}}'
+suite "$bon" || echec "job legitime arrete"
 if suite '{"repository":{"private":false,"full_name":"a/b"}}'; then echec "job refuse non arrete"; fi
+
+# Des outils defaillants, places devant les vrais. Ils simulent un inventaire
+# indisponible et une annulation pendant le menage.
+faux="$bac/faux"
+mkdir -p "$faux"
+printf '#!/bin/sh\nexit 1\n' > "$faux/find"
+chmod +x "$faux/find"
+if PATH="$faux:$PATH" suite "$bon"; then echec "inventaire des dossiers indisponible : job non arrete"; fi
+rm -- "$faux/find"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nkill -TERM "$PPID"\nexit 0\n' > "$faux/jq"
+chmod +x "$faux/jq"
+if PATH="$faux:$PATH" suite "$bon"; then echec "annulation pendant le menage : job non arrete"; fi
+
+# Chaque controle de purger.sh refuse quand son inventaire manque ou n'est pas vide.
+controle() { bash -c '. "$1"; shift; eval "$1"' _ "$purger" "$1" >/dev/null 2>&1; }
+refuse() { if controle "$1"; then echec "accepte a tort : $2"; fi; }
+accepte() { controle "$1" || echec "refuse a tort : $2"; }
+
+refuse "vider_temporaires '$bac/absent'" "dossier temporaire absent"
+refuse "find() { return 1; }; vider_temporaires '$bac/tmp'" "controle des fichiers impossible"
+
+refuse "listes_du_service() { :; }; candidats" "cgroup introuvable"
+refuse "listes_du_service() { echo '$bac/absent'; }; candidats" "cgroup illisible"
+echo 1 > "$bac/cgroup"
+refuse "listes_du_service() { echo '$bac/cgroup'; }; candidats" "inventaire incomplet"
+accepte "echo \$\$ > '$bac/cgroup'; listes_du_service() { echo '$bac/cgroup'; }; candidats" "inventaire complet"
+refuse "candidats() { return 1; }; tuer_restes" "inventaire des processus en echec"
+
+moi=$(id -u)
+ipc="$bac/ipc"
+mkdir -p "$ipc"
+for table in shm msg sem; do echo "key uid" > "$ipc/$table"; done
+accepte "ipc_vide '$ipc'" "tables IPC vides"
+echo "0 $moi" >> "$ipc/msg"
+refuse "ipc_vide '$ipc'" "IPC restante"
+echo "key" > "$ipc/msg"
+refuse "ipc_vide '$ipc'" "table IPC sans colonne uid"
+rm -- "$ipc/msg"
+refuse "ipc_vide '$ipc'" "table IPC absente"
+
+mkdir -p "$bac/linger"
+accepte "attester_cloisonnement ci-x '$bac/pas-de-bus' '$bac/linger'" "cloisonnement en place"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$bac/bus"
+refuse "attester_cloisonnement ci-x '$bac/bus' '$bac/linger'" "bus systeme visible"
+touch "$bac/linger/ci-x"
+refuse "attester_cloisonnement ci-x '$bac/pas-de-bus' '$bac/linger'" "session persistante"
 echo "nettoyer.sh OK"

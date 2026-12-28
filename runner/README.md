@@ -42,8 +42,9 @@ La condition `private` est un verrou : si le dépôt devient public, les jobs
 repartent chez GitHub. Sinon, n'importe qui pourrait ouvrir une PR et exécuter du
 code sur le PC. Comme une PR peut modifier un workflow, le PC refait le contrôle
 avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le processus
-du job est tué avant sa première étape. Avant de rendre un dépôt public, retirer
-malgré tout son runner.
+du job est arrêté avant sa première étape. Tant que la
+[recette](#recette-sur-le-pc) n'a pas été jouée, ne pas compter sur ce refus comme
+sur une barrière. Avant de rendre un dépôt public, retirer son runner.
 
 **PC éteint** : les jobs attendent, puis échouent au bout de 24 heures. Pour une
 longue absence, supprimer la variable.
@@ -64,12 +65,17 @@ ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
 | Atteindre le PC, la box ou un appareil de la maison | Adresses privées bloquées par systemd. Chaque service vérifie ce blocage avant de démarrer, et refuse de démarrer s'il est absent. |
 | Passer d'un dépôt à l'autre | Un compte Linux par dépôt, dossier en accès exclusif. |
 | Devenir administrateur | Ni `sudo` ni élévation possible. |
-| Laisser des traces pour le job suivant | Avant chaque job, `nettoyer.sh` tue les processus restants du compte, vide `/tmp`, `/var/tmp`, `/dev/shm`, les files de messages et les IPC, puis l'espace de travail, son voisinage, les outils et le dossier personnel. |
-| Sortir du service | Le bus système est caché aux services et polkit refuse tout aux comptes `ci-*` : un job ne peut pas ouvrir une session utilisateur, qui échapperait au filtre réseau et aux limites. |
+| Laisser des traces pour le job suivant | Avant chaque job, `nettoyer.sh` tue les processus restants du compte, vide les dossiers temporaires, les IPC, l'espace de travail, son voisinage, les outils et le dossier personnel. |
+| Sortir du service | Bus système caché aux services, polkit fermé aux comptes `ci-*`. |
+
+Un contrôle ou un ménage qui ne peut pas être vérifié vaut refus du job. À
+l'installation, un cloisonnement non attesté laisse les runners arrêtés.
 | Saturer le PC | 8 fils de calcul et 12 Go de mémoire au plus, pour tous les runners réunis. |
 
 Ces mesures réduisent le risque sans l'annuler. Les distributions WSL partagent un
-même noyau. N'enregistrer que des dépôts dont on maîtrise les contributeurs.
+même noyau. N'enregistrer que des dépôts dont on maîtrise les contributeurs, et ne
+confier aucun secret sensible à un runner persistant qui exécute aussi du code non
+fiable.
 
 ### Ce qui n'est pas couvert
 
@@ -92,6 +98,37 @@ réseau : un job peut joindre un serveur qui écoute sur 127.0.0.1 dans une autr
 distribution.
 
 Seule une machine neuve à chaque job fermerait ces voies (voir « Choix écartés »).
+
+## Recette sur le PC
+
+À jouer après une installation ou une mise à jour : les essais en conteneur
+(`essai_conteneur.sh`) ne couvrent ni WSL ni le vrai programme runner. Exemple avec
+Korpus-PM, sur une branche jetable `essai-runner` :
+
+```yaml
+# .github/workflows/essai-runner.yml
+name: essai-runner
+on:
+  push:
+    branches: [essai-runner]
+jobs:
+  essai:
+    runs-on: maison
+    steps:
+      - run: echo "job execute"
+      - if: always()
+        run: echo "etape always executee"
+```
+
+1. Pousser la branche : les deux étapes passent, et « Set up runner » affiche
+   « Processus et fichiers temporaires purges. »
+2. Provoquer un refus, en retirant la référence du dépôt :
+   `wsl -d ci-runner -u root mv /opt/ci-runner/depots/korpus-pm /root/reference`
+3. Relancer le job dans GitHub. Attendu : échec, et **aucune** des deux lignes dans
+   le journal. Si l'une apparaît, arrêter le runner :
+   `wsl -d ci-runner -u root systemctl stop ci-runner@korpus-pm`
+4. Remettre la référence, puis supprimer la branche :
+   `wsl -d ci-runner -u root mv /root/reference /opt/ci-runner/depots/korpus-pm`
 
 ## Entretien
 

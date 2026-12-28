@@ -27,10 +27,31 @@ case "$code" in
   *) echo "REFUS : impossible de verifier que $depot est prive (HTTP $code)." >&2; exit 3 ;;
 esac
 
-if [[ -f "$maison/runner/.runner" ]]; then
+# L'identite du depot vient d'un fichier que seul root ecrit, jamais des fichiers
+# du runner, que ses jobs peuvent modifier.
+reference="/opt/ci-runner/depots/$nom"
+if [[ -f "$reference" ]]; then
+  inscrit=$(cat "$reference")
   # Deux noms de depot proches ("a.b" et "a-b") donneraient le meme compte.
-  grep -qiF "\"https://github.com/$depot\"" "$maison/runner/.runner" \
-    || { echo "REFUS : $compte sert deja un autre depot." >&2; exit 3; }
+  [[ "${inscrit,,}" == "${depot,,}" ]] || { echo "REFUS : $compte sert deja un autre depot." >&2; exit 3; }
+fi
+
+# Rien n'est fait en root sur ce dossier tant qu'un processus peut le modifier.
+refus() { echo "REFUS : $1" >&2; exit 4; }
+systemctl stop "ci-runner@$nom" || refus "arret de ci-runner@$nom impossible."
+etat=$(systemctl is-active "ci-runner@$nom" || true)
+[[ $etat == inactive || $etat == failed ]] || refus "ci-runner@$nom n'est pas arrete ($etat)."
+if id "$compte" >/dev/null 2>&1; then
+  pkill -9 -u "$compte" || true  # le controle qui suit fait foi
+  sleep 1
+  code=0; pgrep -u "$compte" >/dev/null || code=$?
+  [[ $code -eq 1 ]] || refus "des processus de $compte tournent encore."
+  [[ ! -e "/var/lib/systemd/linger/$compte" ]] || refus "session persistante ouverte pour $compte."
+fi
+
+# /srv/ci appartient a root : le compte ne peut pas remplacer son dossier.
+if [[ -f "$reference" && -d "$maison/runner" && ! -L "$maison/runner" \
+  && -f "$maison/runner/.runner" && ! -L "$maison/runner/.runner" ]]; then
   echo "$depot : deja enregistre."
   systemctl enable --now "ci-runner@$nom"
   exit 0
@@ -42,10 +63,10 @@ jeton=$(tr -cd 'A-Za-z0-9' <<< "$jeton")
 
 id "$compte" >/dev/null 2>&1 \
   || useradd --system --user-group --home-dir "$maison" --shell /usr/sbin/nologin "$compte"
-# Un job a pu remplacer "runner" par un lien : "install", lance en root, donnerait
-# alors le dossier vise a son compte. Le service est arrete et le dossier recree.
-systemctl stop "ci-runner@$nom" 2>/dev/null || true
-rm -rf -- "$maison/runner"
+# Un enregistrement repart d'un dossier neuf : des jobs ont pu y laisser un lien
+# ou des fichiers que config.sh, lance hors du service, lirait. "rm" ne suit pas
+# les liens.
+rm -rf -- "$maison"
 install -d -m 700 -o "$compte" -g "$compte" "$maison" "$maison/runner"
 install -d -m 755 /opt/ci-runner/depots
 echo "$depot" > "/opt/ci-runner/depots/$nom"
