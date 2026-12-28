@@ -41,9 +41,9 @@ runs-on: ${{ github.event.repository.private && vars.CI_RUNNER || 'ubuntu-latest
 La condition `private` est un verrou : si le dépôt devient public, les jobs
 repartent chez GitHub. Sinon, n'importe qui pourrait ouvrir une PR et exécuter du
 code sur le PC. Comme une PR peut modifier un workflow, le PC refait le contrôle
-avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le job est
-refusé. Avant de
-rendre un dépôt public, retirer malgré tout son runner.
+avant chaque job : dépôt inattendu, non privé ou PR issue d'un fork, le processus
+du job est tué avant sa première étape. Avant de rendre un dépôt public, retirer
+malgré tout son runner.
 
 **PC éteint** : les jobs attendent, puis échouent au bout de 24 heures. Pour une
 longue absence, supprimer la variable.
@@ -64,13 +64,34 @@ ignorent `CI_RUNNER`. Les jobs Windows restent aussi chez GitHub.
 | Atteindre le PC, la box ou un appareil de la maison | Adresses privées bloquées par systemd. Chaque service vérifie ce blocage avant de démarrer, et refuse de démarrer s'il est absent. |
 | Passer d'un dépôt à l'autre | Un compte Linux par dépôt, dossier en accès exclusif. |
 | Devenir administrateur | Ni `sudo` ni élévation possible. |
-| Laisser des traces pour le job suivant | `nettoyer.sh` vide l'espace de travail et les outils avant chaque job. |
+| Laisser des traces pour le job suivant | Avant chaque job, `nettoyer.sh` tue les processus restants du compte, vide `/tmp`, `/var/tmp`, `/dev/shm`, les files de messages et les IPC, puis l'espace de travail, son voisinage, les outils et le dossier personnel. |
+| Sortir du service | Le bus système est caché aux services et polkit refuse tout aux comptes `ci-*` : un job ne peut pas ouvrir une session utilisateur, qui échapperait au filtre réseau et aux limites. |
 | Saturer le PC | 8 fils de calcul et 12 Go de mémoire au plus, pour tous les runners réunis. |
 
 Ces mesures réduisent le risque sans l'annuler. Les distributions WSL partagent un
-même noyau. Le runner est persistant : ses propres fichiers et les caches de
-téléchargement d'un dépôt survivent d'un job à l'autre, donc une PR malveillante
-pourrait atteindre les jobs suivants **du même dépôt**, secrets compris. N'enregistrer que des dépôts dont on maîtrise les contributeurs.
+même noyau. N'enregistrer que des dépôts dont on maîtrise les contributeurs.
+
+### Ce qui n'est pas couvert
+
+Le ménage arrête les restes d'un job ordinaire, pas un job hostile. Le runner est
+persistant et le job s'exécute sous le même compte que lui : une PR ou une
+dépendance malveillante peut modifier le runner, et donc atteindre les jobs
+suivants **du même dépôt**, secrets compris. Survivent d'un job à l'autre :
+
+- les caches de téléchargement, `~/.cache` (navigateurs Playwright, pnpm de
+  Corepack, roues pip) et `~/.npm` : une partie est exécutée telle quelle ;
+- les fichiers du runner : `runner/` (programme, `.env`, `.path`, journaux
+  `_diag`), et dans `_work` les dossiers `_PipelineMapping` et `_update` (le
+  runner vide lui-même `_actions` et `_temp`) ;
+- les restes du dernier job jusqu'au job suivant, processus compris : le ménage
+  a lieu au début d'un job, pas à la fin. Un processus encore vivant à ce
+  moment-là peut modifier les actions que le runner vient de télécharger.
+
+Le réseau `localhost` reste ouvert. Les distributions WSL2 partagent le même
+réseau : un job peut joindre un serveur qui écoute sur 127.0.0.1 dans une autre
+distribution.
+
+Seule une machine neuve à chaque job fermerait ces voies (voir « Choix écartés »).
 
 ## Entretien
 
@@ -81,8 +102,15 @@ wsl -d ci-runner -u root systemctl status "ci-runner@*"
 # Journal d'un runner
 wsl -d ci-runner -u root journalctl -u ci-runner@guardian -n 50
 
+# Jobs refusés les uns après les autres : repartir d'un service neuf
+wsl -d ci-runner -u root systemctl restart ci-runner@guardian
+
 # Contrôler le cloisonnement
 wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh verifier
+
+# Mettre à jour après un changement de runner/ : relancer le script, Entrée à la
+# demande de jeton. La distribution redémarre : un job en cours est perdu.
+powershell -ExecutionPolicy Bypass -File runner\installer.ps1
 
 # Tout retirer du PC (retirer aussi le runner dans les réglages GitHub du dépôt)
 powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Desinstaller

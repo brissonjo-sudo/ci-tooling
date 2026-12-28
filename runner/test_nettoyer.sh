@@ -73,4 +73,74 @@ for outil in npm npx; do
   present "$node/bin/$outil"
 done
 absent "$node/bin/corepack"
+
+# Autour de l'espace de travail : les dossiers du runner restent, le reste part,
+# y compris un dossier en lecture seule. Un lien est retire sans etre suivi.
+dehors="$bac/dehors"
+mkdir -p "$dehors" "$travail/_actions/a" "$travail/_PipelineMapping/a" "$travail/_update" \
+  "$travail/node_modules/piege" "$travail/depot/node_modules" "$travail/_autre" \
+  "$perso/runner/node_modules" "$perso/.npm/_npx/abc" "$perso/go/pkg/mod"
+touch "$dehors/intact" "$travail/intrus" "$travail/depot/intrus" "$perso/go/pkg/mod/f"
+chmod 500 "$perso/go/pkg/mod" "$perso/go/pkg" "$travail/node_modules/piege"
+ln -s "$dehors" "$travail/lien"
+ln -s "$dehors" "$perso/lien"
+rm -rf -- "$travail/_tool" && ln -s "$dehors" "$travail/_tool"
+nettoyer "$travail/depot/depot" >/dev/null
+present "$dehors/intact"
+present "$travail/depot/depot"
+present "$travail/_actions/a"
+present "$travail/_PipelineMapping/a"
+present "$travail/_update"
+present "$travail/_temp/en-cours"
+present "$perso/runner/.credentials"
+for chemin in "$travail/node_modules" "$travail/depot/node_modules" "$travail/_autre" \
+  "$travail/intrus" "$travail/depot/intrus" "$travail/lien" "$travail/_tool" "$perso/lien" \
+  "$perso/runner/node_modules" "$perso/.npm/_npx" "$perso/go"; do
+  [[ ! -L "$chemin" ]] || echec "lien $chemin aurait du etre retire"
+  absent "$chemin"
+done
+
+# purger.sh : fichiers temporaires, dans un dossier factice.
+purger="$(cd "$(dirname "$0")" && pwd)/purger.sh"
+mkdir -p "$bac/tmp/ferme/dedans"
+touch "$bac/tmp/reste" "$bac/tmp/ferme/dedans/f"
+chmod 000 "$bac/tmp/ferme"
+ln -s "$dehors" "$bac/tmp/lien"
+bash -c '. "$1"; vider_temporaires "$2"' _ "$purger" "$bac/tmp"
+present "$bac/tmp"
+present "$dehors/intact"
+[[ -z $(ls -A "$bac/tmp") ]] || echec "dossier temporaire non vide"
+
+# purger.sh : processus. La liste des candidats est limitee a des processus crees
+# ici : un garde-fou casse ne tuerait qu'eux.
+cat > "$bac/job.sh" <<'JOB'
+. "$1"
+# Detache comme un demon : son parent s'arrete aussitot.
+demon=$(setsid sleep 60 >/dev/null 2>&1 & echo $!)
+sleep 60 & enfant=$!
+candidats() { printf '%s\n' "$PPID" "$$" "$enfant" "$demon"; }
+tuer_restes >/dev/null
+sleep 0.2
+[[ $(etat_et_parent "$demon" || echo Z) == Z* ]] || { echo "demon encore vivant"; kill -9 "$demon"; exit 1; }
+kill -0 "$PPID" "$enfant" || { echo "lignee tuee"; exit 1; }
+kill "$enfant"
+JOB
+# Un parent jetable tient lieu de runner : la commande finale l'empeche d'etre
+# remplace par son enfant.
+bash -c 'bash "$1" "$2"; code=$?; exit "$code"' _ "$bac/job.sh" "$purger" \
+  || echec "purge des processus"
+# Un refus arrete le processus du job, sinon ses etapes "if: always()" tourneraient.
+# Un faux Runner.Worker, copie de bash, tient lieu de ce processus.
+cp "$(command -v bash)" "$bac/Runner.Worker"
+suite() {  # evenement ; vrai si le faux processus du job a continue
+  rm -f -- "$bac/suite"
+  echo "$1" > "$evenement"
+  # Le bloc fait taire aussi le "Killed" que bash affiche.
+  # shellcheck disable=SC2016
+  { HOME="$perso" GITHUB_WORKSPACE="$travail/depot/depot" GITHUB_EVENT_PATH="$evenement" \
+    "$bac/Runner.Worker" -c 'bash "$1"; touch "$2"' _ "$script" "$bac/suite"; } >/dev/null 2>&1 || true
+  [[ -e "$bac/suite" ]]
+}
+suite '{"repository":{"private":true,"full_name":"a/b"}}' || echec "job legitime arrete"
+if suite '{"repository":{"private":false,"full_name":"a/b"}}'; then echec "job refuse non arrete"; fi
 echo "nettoyer.sh OK"

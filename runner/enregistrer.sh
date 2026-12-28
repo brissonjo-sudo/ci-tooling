@@ -42,6 +42,10 @@ jeton=$(tr -cd 'A-Za-z0-9' <<< "$jeton")
 
 id "$compte" >/dev/null 2>&1 \
   || useradd --system --user-group --home-dir "$maison" --shell /usr/sbin/nologin "$compte"
+# Un job a pu remplacer "runner" par un lien : "install", lance en root, donnerait
+# alors le dossier vise a son compte. Le service est arrete et le dossier recree.
+systemctl stop "ci-runner@$nom" 2>/dev/null || true
+rm -rf -- "$maison/runner"
 install -d -m 700 -o "$compte" -g "$compte" "$maison" "$maison/runner"
 install -d -m 755 /opt/ci-runner/depots
 echo "$depot" > "/opt/ci-runner/depots/$nom"

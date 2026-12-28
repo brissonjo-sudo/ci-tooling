@@ -70,7 +70,7 @@ if ((Get-Distributions) -contains $Distribution) {
 
 Write-Host '2/4 Outils et cloisonnement (quelques minutes)'
 Invoke-Runner @('mkdir', '-p', '/opt/ci-runner')
-foreach ($nom in 'preparer.sh', 'enregistrer.sh', 'nettoyer.sh', 'reseau_bloque.py',
+foreach ($nom in 'preparer.sh', 'enregistrer.sh', 'nettoyer.sh', 'purger.sh', 'reseau_bloque.py',
                  'cirunners.slice', 'ci-runner@.service') {
   Copy-VersRunner $nom
 }

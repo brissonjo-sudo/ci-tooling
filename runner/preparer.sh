@@ -62,7 +62,31 @@ installer() {
   install -d -m 755 /srv/ci
   install -m 644 "$BASE/cirunners.slice" "$BASE/ci-runner@.service" /etc/systemd/system/
   chmod 755 "$BASE"/*.sh
+  fermer_sessions
   systemctl daemon-reload
+  # Un service deja demarre garde son ancien cloisonnement jusqu'au redemarrage.
+  systemctl try-restart 'ci-runner@*.service' \
+    || echo "ATTENTION : un runner n'a pas redemarre, voir systemctl status." >&2
+}
+
+# Interdit aux comptes des runners toute demande a polkit, dont le "linger" qui
+# lance une session hors du service, et ferme celles qui existeraient.
+fermer_sessions() {
+  install -d /etc/polkit-1/rules.d
+  cat > /etc/polkit-1/rules.d/10-ci-runner.rules <<'REGLE'
+polkit.addRule(function(action, subject) {
+  if (subject.user.indexOf("ci-") === 0) return polkit.Result.NO;
+});
+REGLE
+  chmod 644 /etc/polkit-1/rules.d/10-ci-runner.rules
+  local temoin compte
+  for temoin in /var/lib/systemd/linger/ci-*; do
+    [[ -e "$temoin" ]] || continue
+    compte=${temoin##*/}
+    echo "ATTENTION : un job avait ouvert une session persistante pour $compte, fermee." >&2
+    loginctl disable-linger "$compte"
+    loginctl terminate-user "$compte" 2>/dev/null || true
+  done
 }
 
 # Lance une commande dans les memes conditions reseau que les runners.
@@ -81,6 +105,10 @@ verifier() {
   fi
   if ! dans_la_tranche python3 "$BASE/reseau_bloque.py"; then
     echo "ECHEC : le reseau local reste joignable depuis les runners." >&2; echec=1
+  fi
+  if [[ ! -f /etc/polkit-1/rules.d/10-ci-runner.rules ]] \
+    || compgen -G '/var/lib/systemd/linger/ci-*' >/dev/null; then
+    echo "ECHEC : un compte de runner peut ouvrir une session hors de son service." >&2; echec=1
   fi
   [[ $echec -eq 0 ]] && echo "Cloisonnement verifie : ni disques Windows, ni reseau local."
   return "$echec"
