@@ -6,7 +6,7 @@
 #   preparer.sh installer   paquets, runner, services ; laisse les runners arretes
 #   preparer.sh verifier    controle le cloisonnement ; arrete les runners s'il est ouvert
 #   preparer.sh demarrer    remet en service, apres controles et recette validee
-#   preparer.sh valider     note que la recette du PC a reussi, puis demarre
+#   preparer.sh valider <depot-d-essai> <adresses>   note la recette, puis demarre
 #
 # Appels internes : servir (enregistrer.sh), autorise (unite, avant chaque
 # demarrage), qualification (nettoyer.sh).
@@ -124,31 +124,46 @@ empreinte() {
     -type f -print0 | sort -z | xargs -0 sha256sum)
 }
 
-# Version du programme runner : apres sa mise a jour, "bin" est un lien vers bin.X.
-version_runner() {
-  local cible
-  if cible=$(readlink "/srv/ci/$1/runner/bin"); then echo "${cible##*bin.}"; else echo "$RUNNER_VERSION"; fi
+# Version du programme place dans le dossier $2, demandee a lui-meme sous le compte
+# ci-$1, sans terminal. Indeterminable vaut echec : jamais de valeur supposee.
+version_de() {
+  local sortie commande=(env "HOME=/srv/ci/$1" timeout 60 "$2/Runner.Listener" --version)
+  [[ $EUID -ne 0 ]] || commande=(setsid --wait runuser -u "ci-$1" -- "${commande[@]}")
+  sortie=$("${commande[@]}" </dev/null 2>/dev/null) || return 1
+  [[ $sortie =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  echo "$sortie"
 }
 
+version_runner() { version_de "$1" "/srv/ci/$1/runner/bin"; }
+
+version_eprouvee() { sed -n 's/^version=//p' "$BASE/recette"; }
+
 # La recette validee vaut-elle pour les fichiers installes et, si $1 nomme un
-# runner, pour sa version ? Une version plus recente que l'eprouvee ne vaut pas.
-# Une plus ancienne est admise : le runner se met a jour des qu'il se connecte, et
-# le refuser l'empecherait a jamais de rejoindre la version eprouvee.
+# runner, peut-il demarrer ? Une version plus recente que l'eprouvee ne demarre pas.
+# Une plus ancienne demarre, sans servir de job (voir "qualification") : le runner
+# se met a jour des qu'il se connecte et ne rejoindrait sinon jamais l'eprouvee.
 validee() {
   local actuelle version eprouvee
   [[ -f $BASE/recette ]] || return 1
   actuelle=$(empreinte) || return 1
-  [[ $(sed 1,2d "$BASE/recette") == "$actuelle" ]] || return 1
+  [[ $(sed 1,4d "$BASE/recette") == "$actuelle" ]] || return 1
   [[ -n ${1:-} ]] || return 0
-  version=$(version_runner "$1")
-  eprouvee=$(sed -n 's/^version=//p' "$BASE/recette")
+  version=$(version_runner "$1") || return 1
+  eprouvee=$(version_eprouvee)
   [[ -n $eprouvee && $(printf '%s\n' "$version" "$eprouvee" | sort -V | tail -n 1) == "$eprouvee" ]]
 }
 
-# A chaque job : le runner se met a jour sans redemarrer le service.
+# A chaque job, avec le dossier $2 du programme qui l'execute : hors depot d'essai,
+# seule la version exactement eprouvee sert des jobs.
 qualification() {
-  pilote "$1" || validee "$1" \
-    || echo "ATTENTION : recette a rejouer (runner $(version_runner "$1")). Il ne redemarrera pas sans elle."
+  local version
+  version=$(version_de "$1" "$2") \
+    || { echo "Version du runner indeterminable : job refuse." >&2; return 1; }
+  echo "Version du runner : $version."
+  rm -f "$HOME/version-executee"
+  echo "$version" > "$HOME/version-executee"  # relue par "valider"
+  pilote "$1" || { validee && [[ $version == "$(version_eprouvee)" ]]; } \
+    || { echo "Recette a rejouer pour cette version ou ces fichiers : job refuse." >&2; return 1; }
 }
 
 # Porte de chaque demarrage, boot et "systemctl restart" compris : lancee par
@@ -167,7 +182,7 @@ mettre_en_service() {
   elif validee "$1"; then
     systemctl enable --now "ci-runner@$1"
   else
-    echo "ci-runner@$1 : laisse arrete, recette non validee pour ces fichiers ou sa version $(version_runner "$1")."
+    echo "ci-runner@$1 : laisse arrete, recette non validee pour ces fichiers ou sa version $(version_runner "$1" || echo indeterminable)."
   fi
 }
 
@@ -189,18 +204,30 @@ demarrer() {
   done
 }
 
-# Note que la recette a reussi : date, version du runner d'essai, empreinte.
+# Note que la recette a reussi : $1 le depot d'essai qui l'a jouee, puis les
+# adresses de ses executions. Atteste par un humain, ce n'est pas un test.
 valider() {
-  local reference essai='' actuelle
-  for reference in "$BASE"/depots/ci-essai "$BASE"/depots/ci-essai-*; do
-    [[ -f $reference ]] && essai=${reference##*/}
+  local essai=${1:-} adresse actuelle version executee
+  if [[ $# -lt 2 ]] || ! pilote "$essai" || [[ ! -f $BASE/depots/$essai ]]; then
+    echo "Usage : preparer.sh valider <depot-d-essai> <adresse des executions>..." >&2
+    return 1
+  fi
+  shift
+  for adresse; do
+    [[ $adresse =~ ^https://github\.com/[^[:space:]]+$ ]] \
+      || { echo "Adresse attendue en https://github.com/ : $adresse" >&2; return 1; }
   done
-  [[ -n $essai ]] || { echo "Aucun depot d'essai enregistre : jouer d'abord la recette." >&2; return 1; }
   verifier || return 1
+  version=$(version_runner "$essai") \
+    || { echo "Version du runner de $essai indeterminable." >&2; return 1; }
+  executee=$(cat "/srv/ci/$essai/version-executee" 2>/dev/null) || executee=''
+  [[ $executee == "$version" ]] \
+    || { echo "$essai n'a execute aucun job avec la version $version : rejouer la recette." >&2; return 1; }
   actuelle=$(empreinte) || return 1
-  printf 'date=%s\nversion=%s\n%s\n' "$(date -I)" "$(version_runner "$essai")" "$actuelle" > "$BASE/recette"
+  printf 'date=%s\nversion=%s\nessai=%s\nexecutions=%s\n%s\n' \
+    "$(date -I)" "$version" "$essai" "$*" "$actuelle" > "$BASE/recette"
   chmod 644 "$BASE/recette"
-  echo "Recette notee : version $(version_runner "$essai") du runner."
+  echo "Recette notee : $essai, version $version du runner."
   demarrer
 }
 
@@ -274,12 +301,14 @@ verifier() {
 }
 
 case "${1:-}" in
-  autorise|qualification) "$1" "${2:?nom du runner attendu}"; exit ;;  # sans root
+  autorise) autorise "${2:?nom du runner attendu}"; exit ;;  # sans root
+  qualification) qualification "${2:?nom du runner attendu}" "${3:?dossier attendu}"; exit ;;
 esac
 [[ $EUID -eq 0 ]] || { echo "A lancer en root." >&2; exit 1; }
 case "${1:-}" in
   arreter) systemctl is-system-running --wait >/dev/null || true; arreter_runners ;;
-  isoler|installer|verifier|demarrer|valider) "$1" ;;
+  isoler|installer|verifier|demarrer) "$1" ;;
+  valider) valider "${@:2}" ;;
   servir) servir "${2:?nom du runner attendu}" ;;
-  *) echo "Usage : preparer.sh arreter|isoler|installer|verifier|demarrer|valider|validee" >&2; exit 2 ;;
+  *) echo "Usage : preparer.sh arreter|isoler|installer|verifier|demarrer|valider" >&2; exit 2 ;;
 esac

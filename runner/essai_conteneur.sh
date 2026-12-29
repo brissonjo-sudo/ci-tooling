@@ -52,20 +52,27 @@ while true; do
     mv "$j" "$j.encours"
     ( export GITHUB_WORKSPACE=$A/_work/r/r GITHUB_EVENT_PATH=$A/_work/_temp/event.json
       mkdir -p "$GITHUB_WORKSPACE" "$A/_work/_temp"
-      echo '{"repository":{"private":true,"full_name":"a/b"}}' > "$GITHUB_EVENT_PATH"
+      depot=a/b
+      case $HOME in */ci-essai*) depot=a/ci-essai ;; esac
+      echo "{\"repository\":{\"private\":true,\"full_name\":\"$depot\"}}" > "$GITHUB_EVENT_PATH"
       # Comme le vrai runner devant une etape "if: always()", le job suit le hook
       # meme s'il echoue : seul l'arret du processus l'en empeche.
       pas='bash -e "$ACTIONS_RUNNER_HOOK_JOB_STARTED"; bash "$1"; exit $?'
       if [ -e "$A/file/sans-worker" ]; then
         bash -c "$pas" _ "$j.encours"
       else
-        cp /bin/bash "$A/Runner.Worker"
-        "$A/Runner.Worker" -c "$pas" _ "$j.encours"
+        cp /bin/bash "$A/bin/Runner.Worker"
+        "$A/bin/Runner.Worker" -c "$pas" _ "$j.encours"
       fi ) > "$j.log" 2>&1
     echo $? > "$j.rc"
   done
   sleep 0.2
 done
+FAUX
+# Faux programme : il donne la version ecrite a cote de lui.
+docker exec -i "$nom" bash -c 'cat > /essai/paquet/bin/Runner.Listener; chmod 755 /essai/paquet/bin/Runner.Listener; echo 2.338.0 > /essai/paquet/bin/version' <<'FAUX'
+#!/bin/sh
+cat "$(dirname "$0")/version"
 FAUX
 # Faux apt-get, curl (depot "prive") et empreinte du runner ; fausse archive dont
 # config.sh ne contacte personne.
@@ -135,7 +142,16 @@ arretes b || echec "runner courant demarre sans recette"; ok "neuf, sans recette
 dans 'systemctl start ci-runner@b >/dev/null 2>&1 || true; sleep 1'
 if actif b; then echec "systemctl start accepte sans recette"; fi; ok "systemctl start sans recette : refuse par l unite"
 dans 'systemctl stop ci-runner@b'
-if preparer valider >/dev/null 2>&1; then echec "validation sans depot d essai"; fi; ok "validation sans depot d essai : refus"
+preuve=https://github.com/a/ci-essai/actions/runs/1
+E=/srv/ci/ci-essai/runner
+valide="valider ci-essai $preuve"
+if preparer "$valide" >/dev/null 2>&1; then echec "validation sans depot d essai"; fi; ok "validation sans depot d essai : refus"
+jouer_essai() {  # un job reussi sur le depot d essai, comme pendant la recette
+  dans "systemctl start ci-runner@ci-essai; rm -f $E/file/essai.job.*; echo true > $E/file/essai.job; chown ci-ci-essai $E/file/essai.job"
+  attendre "$E/file/essai.job.rc" || echec "job d essai sans fin"
+  dans "test \$(cat $E/file/essai.job.rc) = 0" || { dans "cat $E/file/essai.job.log"; echec "job d essai refuse"; }
+}
+valider() { jouer_essai; preparer "$valide" >/dev/null; }
 
 verifie "depot d essai : enregistre sans recette" "$essai"
 dans 'sleep 2'
@@ -147,13 +163,19 @@ preparer demarrer >/dev/null || echec "demarrer"
 { actif ci-essai && arretes b; } || echec "demarrer sans recette"
 ok "demarrer sans recette : le seul depot d essai"
 
-preparer valider >/dev/null || echec "validation de la recette"
+if preparer "$valide" >/dev/null 2>&1; then echec "validation sans job execute"; fi; ok "validation sans job d essai execute : refus"
+jouer_essai
+if preparer "valider ci-essai" >/dev/null 2>&1; then echec "validation sans adresse"; fi
+if preparer "valider b $preuve" >/dev/null 2>&1; then echec "validation par un depot courant"; fi
+ok "validation sans adresse ou par un depot courant : refus"
+preparer "$valide" >/dev/null || echec "validation de la recette"
 actif b || echec "validation"
 dans '! systemctl is-enabled --quiet ci-runner@ci-essai' || echec "depot d essai active"
 ok "recette validee : runner courant en service, essai non permanent"
 redemarrer
 verifie "runner valide reparti apres redemarrage" 'systemctl is-active ci-runner@b'
-verifie "recette datee et liee a une version" 'grep -q "^date=20" /opt/ci-runner/recette && grep -q "^version=2\\." /opt/ci-runner/recette'
+verifie "recette : date, version, depot d essai, adresses" \
+  'grep -q "^date=20" /opt/ci-runner/recette && grep -q "^version=2\.338\.0$" /opt/ci-runner/recette && grep -q "^essai=ci-essai$" /opt/ci-runner/recette && grep -q "^executions=https" /opt/ci-runner/recette'
 
 jouer salir "$salir"
 reussi salir || echec "job legitime refuse"; ok "job legitime execute"
@@ -166,7 +188,7 @@ ok "second job : aucun reste"
 deposer annule "$salir
 touch $A/pret; sleep 300"
 attendre "$A/pret" || echec "job a annuler non demarre"
-dans "pkill -9 -f '^$A/Runner.Worker'"
+dans "pkill -9 -f '^$A/bin/Runner.Worker'"
 jouer voir "$voir"
 reussi voir || { dans "cat $A/file/voir.job.log"; echec "restes apres annulation"; }
 ok "apres annulation : aucun reste"
@@ -207,7 +229,7 @@ dans 'rm /essai/faux/systemctl'
 
 # Toute la sequence d une mise a jour : arret, copie, redemarrage, installation,
 # controles, recette. Les runners ne repartent qu a la derniere etape.
-preparer valider >/dev/null || echec "remise en service"
+valider || echec "remise en service"
 preparer arreter || echec "arret avant mise a jour"
 arretes || echec "runner non arrete ou non desactive"; ok "mise a jour : arretes avant toute copie"
 redemarrer
@@ -224,11 +246,12 @@ preparer demarrer >/dev/null || echec "demarrer"
 arretes || echec "runner reparti sans recette"; ok "fichiers modifies : arretes faute de recette"
 verifie "runner existant non relance par un reenregistrement" "$enregistrer"
 arretes || echec "enregistrer.sh a relance un runner sans recette"
+jouer_essai
 dans 'touch /essai/reseau-ouvert'
-if preparer valider >/dev/null 2>&1; then echec "validation acceptee reseau ouvert"; fi
+if preparer "$valide" >/dev/null 2>&1; then echec "validation acceptee reseau ouvert"; fi
 arretes || echec "runner reparti reseau ouvert"; ok "controle en echec : validation refusee, arretes"
 dans 'rm /essai/reseau-ouvert'
-preparer valider >/dev/null || echec "validation"
+valider || echec "validation"
 verifie "controles et recette reussis : en service" 'systemctl is-active ci-runner@b && systemctl is-enabled ci-runner@b'
 # Reenregistrement : memes controles et meme porte.
 dans 'touch /essai/reseau-ouvert'
@@ -237,23 +260,38 @@ arretes b || echec "runner actif apres un reenregistrement refuse"; ok "reutilis
 dans 'rm /essai/reseau-ouvert; rm /srv/ci/b/runner/.runner; echo "# autre version" >> /opt/ci-runner/nettoyer.sh'
 verifie "recreation sans recette : enregistre" "$enregistrer"
 arretes b || echec "runner recree demarre sans recette"; ok "recreation sans recette : ni actif ni relance"
-preparer valider >/dev/null || echec "validation"
+valider || echec "validation"
 # Un fichier change alors que le runner est deja active.
 dans 'echo "# encore" >> /opt/ci-runner/purger.sh'
 redemarrer
 if actif b; then echec "runner reparti avec des fichiers non eprouves"; fi; ok "redemarrage, fichiers changes : refus"
 verifie "reutilisation d un runner active, sans recette" "$enregistrer"
 arretes b || echec "runner reste active sans recette"; ok "reutilisation sans recette : arrete et desactive"
-preparer valider >/dev/null || echec "validation"
-# Mise a jour automatique du programme runner : bin devient un lien.
-dans 'cd /srv/ci/b/runner && mv bin bin.2.999.0 && ln -s bin.2.999.0 bin'
-jouer maj 'true'
-verifie "runner mis a jour : averti au job suivant" "grep -q 'recette a rejouer' $A/file/maj.job.log"
+valider || echec "validation"
+# Mise a jour automatique du programme runner : bin devient un lien. Le service ne
+# redemarre pas : chaque job doit etre refuse sur une autre version que l eprouvee.
+dans 'cd /srv/ci/b/runner && mv bin bin.2.999.0 && ln -s bin.2.999.0 bin && echo 2.999.0 > bin/version'
+refuse_au_job() {  # $1 etiquette
+  dans "rm -f $A/passe"
+  jouer maj "touch $A/passe"
+  reussi maj && echec "$1 : job accepte"
+  verifie "$1 : job refuse, aucune etape" "! test -e $A/passe && grep -q 'job refuse' $A/file/maj.job.log"
+}
+refuse_au_job "version plus recente, sans redemarrage"
 dans 'systemctl restart ci-runner@b >/dev/null 2>&1 || true; sleep 1'
-if actif b; then echec "version non eprouvee acceptee au redemarrage"; fi; ok "version non eprouvee : redemarrage refuse"
-dans 'systemctl stop ci-runner@b; cd /srv/ci/b/runner && rm bin && mv bin.2.999.0 bin.2.0.0 && ln -s bin.2.0.0 bin'
+if actif b; then echec "version non eprouvee acceptee au redemarrage"; fi; ok "version plus recente : redemarrage refuse"
+dans 'systemctl stop ci-runner@b; cd /srv/ci/b/runner && rm bin && mv bin.2.999.0 bin.2.0.0 && ln -s bin.2.0.0 bin && echo 2.0.0 > bin/version'
 preparer demarrer >/dev/null || echec "demarrer"
-verifie "version plus ancienne que l eprouvee : admise" 'systemctl is-active ci-runner@b'
+verifie "version plus ancienne : demarre pour se mettre a jour" 'systemctl is-active ci-runner@b'
+refuse_au_job "version plus ancienne"
+dans 'echo inconnue > /srv/ci/b/runner/bin/version'
+refuse_au_job "version indeterminable"
+dans 'systemctl restart ci-runner@b >/dev/null 2>&1 || true; sleep 1'
+if actif b; then echec "version indeterminable acceptee au redemarrage"; fi; ok "version indeterminable : redemarrage refuse"
+dans 'systemctl stop ci-runner@b; echo 2.338.0 > /srv/ci/b/runner/bin/version'
+preparer demarrer >/dev/null || echec "demarrer"
+jouer retour 'true'
+reussi retour || echec "version eprouvee refusee"; ok "version eprouvee : job servi"
 
 dans 'touch /essai/reseau-ouvert'
 if preparer verifier >/dev/null 2>&1; then echec "cloisonnement ouvert accepte"; fi

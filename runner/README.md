@@ -115,16 +115,25 @@ nommé `ci-essai` ou `ci-essai-…` : son runner sert à jouer la recette et n'e
 jamais relancé seul (après un redémarrage, `preparer.sh demarrer`).
 
 La validation est datée et liée aux fichiers installés et à la version du
-programme runner. Le runner se met à jour seul : au-delà de la version éprouvée,
-chaque job l'annonce (« ATTENTION : recette a rejouer ») et le runner ne
-redémarrera pas avant une nouvelle recette.
-Elle atteste ce qu'un humain a vu ce jour-là ; les contrôles de chaque démarrage et
-de chaque job sont distincts et n'en dépendent pas.
+programme runner. **Hors dépôt d'essai, un runner ne sert aucun job sur une autre
+version que l'éprouvée.** Le runner se met à jour seul : après une nouvelle version,
+ses jobs échouent avant leur première étape (« Recette a rejouer ») jusqu'à une
+nouvelle recette. Une version plus ancienne, ou indéterminable, est refusée de même.
+
+La validation atteste ce qu'un humain a vu ce jour-là. Elle porte sur les fichiers
+et la version, pas sur chaque dépôt ; les contrôles de chaque démarrage et de chaque
+job sont distincts et n'en dépendent pas.
 
 1. Créer un dépôt privé jetable nommé `ci-essai`, sans secret ni donnée réelle.
 2. `powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Depots ci-essai`
-3. Jouer la recette.
-4. `wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh valider`
+3. Jouer la recette et garder l'adresse de ses exécutions.
+4. `wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh valider ci-essai <adresses>`,
+   avec une ou plusieurs adresses `https://github.com/…`, séparées par des espaces.
+   La commande les note avec la date, le dépôt d'essai et la version. Elle refuse si
+   le runner d'essai n'a exécuté aucun job avec sa version actuelle.
+
+Pour rejouer la recette après une nouvelle version : `preparer.sh demarrer` relance
+le runner d'essai, puis reprendre aux étapes 3 et 4.
 
 ## Recette sur le PC
 
@@ -155,7 +164,7 @@ jobs:
 
 | Essai | Attendu |
 | --- | --- |
-| Lancer le workflow | Succès, et « Set up runner » affiche « Processus et fichiers temporaires purges. » |
+| Lancer le workflow | Succès, et « Set up runner » affiche « Processus et fichiers temporaires purges. » puis « Version du runner : … ». |
 | Le relancer | Succès : le témoin et le processus du premier job ont disparu. |
 | Le lancer avec `attente` à 300, l'annuler, puis relancer avec 0 | Succès. |
 | Retirer la référence : `wsl -d ci-runner -u root mv /opt/ci-runner/depots/ci-essai /root/reference`, puis lancer | Échec, et **aucune** étape exécutée, « always » comprise. |
