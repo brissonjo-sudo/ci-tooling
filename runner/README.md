@@ -120,9 +120,14 @@ version que l'éprouvée.** Le runner se met à jour seul : après une nouvelle 
 ses jobs échouent avant leur première étape (« Recette a rejouer ») jusqu'à une
 nouvelle recette. Une version plus ancienne, ou indéterminable, est refusée de même.
 
-La validation atteste ce qu'un humain a vu ce jour-là. Elle porte sur les fichiers
-et la version, pas sur chaque dépôt ; les contrôles de chaque démarrage et de chaque
-job sont distincts et n'en dépendent pas.
+La version n'est demandée au programme du runner que depuis son service, car les jobs
+peuvent modifier son dossier : les commandes d'administration ne le lancent pas.
+`enregistrer.sh` lance seulement `config.sh`, d'un dossier neuf.
+
+La validation atteste ce qu'un humain a vu ce jour-là. La version notée est celle que
+le dernier job du runner d'essai a écrite : ce n'est pas une preuve indépendante. La
+validation porte sur les fichiers et la version, pas sur chaque dépôt ; les contrôles
+de chaque démarrage et de chaque job sont distincts et n'en dépendent pas.
 
 1. Créer un dépôt privé jetable nommé `ci-essai`, sans secret ni donnée réelle.
 2. `powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Depots ci-essai`
@@ -130,7 +135,8 @@ job sont distincts et n'en dépendent pas.
 4. `wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh valider ci-essai <adresses>`,
    avec une ou plusieurs adresses `https://github.com/…`, séparées par des espaces.
    La commande les note avec la date, le dépôt d'essai et la version. Elle refuse si
-   le runner d'essai n'a exécuté aucun job avec sa version actuelle.
+   le runner d'essai n'a exécuté aucun job depuis l'installation. Avant de la lancer,
+   relire dans le journal de chaque essai que le résultat est bien celui attendu.
 
 Pour rejouer la recette après une nouvelle version : `preparer.sh demarrer` relance
 le runner d'essai, puis reprendre aux étapes 3 et 4.
@@ -169,6 +175,9 @@ jobs:
 | Le lancer avec `attente` à 300, l'annuler, puis relancer avec 0 | Succès. |
 | Retirer la référence : `wsl -d ci-runner -u root mv /opt/ci-runner/depots/ci-essai /root/reference`, puis lancer | Échec, et **aucune** étape exécutée, « always » comprise. |
 | Remettre : `wsl -d ci-runner -u root mv /root/reference /opt/ci-runner/depots/ci-essai`, puis lancer | Succès. |
+
+Tous les essais doivent afficher la même « Version du runner ». Si elle change en
+cours de route (mise à jour automatique), reprendre au premier essai.
 
 Au moindre autre résultat, ne pas valider, et arrêter le runner d'essai :
 `wsl -d ci-runner -u root systemctl stop ci-runner@ci-essai`.

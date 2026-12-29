@@ -72,6 +72,8 @@ FAUX
 # Faux programme : il donne la version ecrite a cote de lui.
 docker exec -i "$nom" bash -c 'cat > /essai/paquet/bin/Runner.Listener; chmod 755 /essai/paquet/bin/Runner.Listener; echo 2.338.0 > /essai/paquet/bin/version' <<'FAUX'
 #!/bin/sh
+# Note d ou il est lance : seulement le service du runner est admis.
+echo "$(id -un) $(grep '^0::' /proc/self/cgroup)" >> "$HOME/runner/lancements"
 cat "$(dirname "$0")/version"
 FAUX
 # Faux apt-get, curl (depot "prive") et empreinte du runner ; fausse archive dont
@@ -153,6 +155,18 @@ jouer_essai() {  # un job reussi sur le depot d essai, comme pendant la recette
 }
 valider() { jouer_essai; preparer "$valide" >/dev/null; }
 
+# Le programme du dossier des jobs n a ete lance que dans le service de son runner.
+oublier_lancements() { dans 'rm -f /srv/ci/*/runner/lancements'; }
+confine() {  # $1 chemin d administration eprouve
+  dans 'for f in /srv/ci/*/runner/lancements; do
+      [ -e "$f" ] || continue
+      r=${f#/srv/ci/}; r=${r%%/*}
+      ! grep -v "^ci-$r .*/ci-runner@$r.service$" "$f" || exit 1
+    done' || { dans 'grep . /srv/ci/*/runner/lancements'; echec "$1 : programme lance hors du service"; }
+  ok "$1 : programme du runner lance seulement dans son service"
+  oublier_lancements
+}
+
 verifie "depot d essai : enregistre sans recette" "$essai"
 dans 'sleep 2'
 verifie "depot d essai : actif, jamais relance seul" \
@@ -172,8 +186,26 @@ preparer "$valide" >/dev/null || echec "validation de la recette"
 actif b || echec "validation"
 dans '! systemctl is-enabled --quiet ci-runner@ci-essai' || echec "depot d essai active"
 ok "recette validee : runner courant en service, essai non permanent"
+# Chaque commande d administration, recette valide : aucune ne lance le programme
+# hors du service. Le temoin enregistre bien les lancements du service.
+oublier_lancements
+dans 'systemctl stop ci-runner@b'
+preparer demarrer >/dev/null || echec "demarrer"
+verifie "le temoin voit le lancement par le service" 'test -s /srv/ci/b/runner/lancements'
+confine "demarrer, runner arrete"
+preparer demarrer >/dev/null || echec "demarrer"
+confine "demarrer, runner actif"
+preparer verifier >/dev/null || echec "verifier"
+confine "verifier"
+dans "$enregistrer" >/dev/null || echec "reenregistrement"
+confine "enregistrement"
+jouer_essai
+preparer "$valide" >/dev/null || echec "validation"
+confine "valider"
+verifie "version jamais demandee en root" "$prep; ! version_de b /srv/ci/b/runner/bin"
 redemarrer
 verifie "runner valide reparti apres redemarrage" 'systemctl is-active ci-runner@b'
+confine "redemarrage du PC"
 verifie "recette : date, version, depot d essai, adresses" \
   'grep -q "^date=20" /opt/ci-runner/recette && grep -q "^version=2\.338\.0$" /opt/ci-runner/recette && grep -q "^essai=ci-essai$" /opt/ci-runner/recette && grep -q "^executions=https" /opt/ci-runner/recette'
 

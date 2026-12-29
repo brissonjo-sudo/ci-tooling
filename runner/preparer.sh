@@ -55,6 +55,7 @@ CONF
 installer() {
   systemctl is-system-running --wait >/dev/null || true  # fin du demarrage
   arreter_runners
+  rm -f /srv/ci/*/version-executee  # les essais precedents ne valent plus
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
   apt-get install -yq --no-install-recommends "${PAQUETS[@]}"
@@ -124,31 +125,35 @@ empreinte() {
     -type f -print0 | sort -z | xargs -0 sha256sum)
 }
 
-# Version du programme place dans le dossier $2, demandee a lui-meme sous le compte
-# ci-$1, sans terminal. Indeterminable vaut echec : jamais de valeur supposee.
+# Version du programme place dans le dossier $2, demandee a lui-meme. Ce programme
+# vit dans un dossier que les jobs peuvent modifier : il n'est lance que sous le
+# compte du runner et depuis son service (unite et hook), jamais par les commandes
+# d'administration en root. Indeterminable vaut echec : aucune valeur supposee.
 version_de() {
-  local sortie commande=(env "HOME=/srv/ci/$1" timeout 60 "$2/Runner.Listener" --version)
-  [[ $EUID -ne 0 ]] || commande=(setsid --wait runuser -u "ci-$1" -- "${commande[@]}")
-  sortie=$("${commande[@]}" </dev/null 2>/dev/null) || return 1
+  local sortie
+  [[ $EUID -ne 0 ]] || return 1
+  sortie=$(HOME="/srv/ci/$1" timeout 60 "$2/Runner.Listener" --version </dev/null 2>/dev/null) || return 1
   [[ $sortie =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   echo "$sortie"
 }
 
-version_runner() { version_de "$1" "/srv/ci/$1/runner/bin"; }
-
 version_eprouvee() { sed -n 's/^version=//p' "$BASE/recette"; }
 
-# La recette validee vaut-elle pour les fichiers installes et, si $1 nomme un
-# runner, peut-il demarrer ? Une version plus recente que l'eprouvee ne demarre pas.
-# Une plus ancienne demarre, sans servir de job (voir "qualification") : le runner
-# se met a jour des qu'il se connecte et ne rejoindrait sinon jamais l'eprouvee.
+# La recette validee vaut-elle pour les fichiers installes ?
 validee() {
-  local actuelle version eprouvee
+  local actuelle
   [[ -f $BASE/recette ]] || return 1
   actuelle=$(empreinte) || return 1
-  [[ $(sed 1,4d "$BASE/recette") == "$actuelle" ]] || return 1
-  [[ -n ${1:-} ]] || return 0
-  version=$(version_runner "$1") || return 1
+  [[ $(sed 1,4d "$BASE/recette") == "$actuelle" ]]
+}
+
+# Controle de l'unite : le runner $1 peut-il demarrer ? Une version plus recente
+# que l'eprouvee ne demarre pas. Une plus ancienne demarre, sans servir de job
+# (voir "qualification") : le runner se met a jour des qu'il se connecte et ne
+# rejoindrait sinon jamais l'eprouvee.
+version_admise() {
+  local version eprouvee
+  version=$(version_de "$1" "/srv/ci/$1/runner/bin") || return 1
   eprouvee=$(version_eprouvee)
   [[ -n $eprouvee && $(printf '%s\n' "$version" "$eprouvee" | sort -V | tail -n 1) == "$eprouvee" ]]
 }
@@ -172,17 +177,22 @@ autorise() {
   # shellcheck source=runner/purger.sh
   . "$BASE/purger.sh"
   attester_cloisonnement "$(id -un)" || return 1
-  pilote "$1" || validee "$1" || { echo "Recette non validee : demarrage refuse." >&2; return 1; }
+  pilote "$1" || { validee && version_admise "$1"; } \
+    || { echo "Recette non validee pour ces fichiers ou cette version : demarrage refuse." >&2; return 1; }
 }
 
-# Seul endroit qui demarre un runner. L'appelant a fait les controles.
+# Seul endroit qui demarre un runner. L'appelant a fait les controles ; la version
+# est jugee par l'unite elle-meme (voir "autorise").
 mettre_en_service() {
   if pilote "$1"; then
     systemctl start "ci-runner@$1"
-  elif validee "$1"; then
-    systemctl enable --now "ci-runner@$1"
+  elif validee; then
+    systemctl enable --now "ci-runner@$1" && return 0
+    systemctl disable --now "ci-runner@$1"
+    echo "ci-runner@$1 : demarrage refuse, voir journalctl -u ci-runner@$1." >&2
+    return 1
   else
-    echo "ci-runner@$1 : laisse arrete, recette non validee pour ces fichiers ou sa version $(version_runner "$1" || echo indeterminable)."
+    echo "ci-runner@$1 : laisse arrete, recette non validee pour ces fichiers."
   fi
 }
 
@@ -207,7 +217,7 @@ demarrer() {
 # Note que la recette a reussi : $1 le depot d'essai qui l'a jouee, puis les
 # adresses de ses executions. Atteste par un humain, ce n'est pas un test.
 valider() {
-  local essai=${1:-} adresse actuelle version executee
+  local essai=${1:-} adresse actuelle version='' temoin
   if [[ $# -lt 2 ]] || ! pilote "$essai" || [[ ! -f $BASE/depots/$essai ]]; then
     echo "Usage : preparer.sh valider <depot-d-essai> <adresse des executions>..." >&2
     return 1
@@ -218,11 +228,12 @@ valider() {
       || { echo "Adresse attendue en https://github.com/ : $adresse" >&2; return 1; }
   done
   verifier || return 1
-  version=$(version_runner "$essai") \
-    || { echo "Version du runner de $essai indeterminable." >&2; return 1; }
-  executee=$(cat "/srv/ci/$essai/version-executee" 2>/dev/null) || executee=''
-  [[ $executee == "$version" ]] \
-    || { echo "$essai n'a execute aucun job avec la version $version : rejouer la recette." >&2; return 1; }
+  # La version est celle que le dernier job de l'essai a notee, dans son service.
+  # Le fichier est lu comme une donnee : rien n'est execute ici.
+  temoin=/srv/ci/$essai/version-executee
+  [[ ! -f $temoin || -L $temoin ]] || version=$(head -c 32 "$temoin")
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || { echo "$essai n'a execute aucun job depuis l'installation : rejouer la recette." >&2; return 1; }
   actuelle=$(empreinte) || return 1
   printf 'date=%s\nversion=%s\nessai=%s\nexecutions=%s\n%s\n' \
     "$(date -I)" "$version" "$essai" "$*" "$actuelle" > "$BASE/recette"
