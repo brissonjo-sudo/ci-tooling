@@ -7,7 +7,9 @@
 #   preparer.sh verifier    controle le cloisonnement ; arrete les runners s'il est ouvert
 #   preparer.sh demarrer    remet en service, apres controles et recette validee
 #   preparer.sh valider     note que la recette du PC a reussi, puis demarre
-#   preparer.sh validee     reussit si la recette vaut pour les fichiers installes
+#
+# Appels internes : servir (enregistrer.sh), autorise (unite, avant chaque
+# demarrage), qualification (nettoyer.sh).
 set -euo pipefail
 
 BASE=/opt/ci-runner
@@ -109,38 +111,96 @@ arreter_runners() {
   done
 }
 
-# Empreinte de ce que la recette du PC eprouve.
+# Depot jetable reserve a la recette : "ci-essai" ou "ci-essai-..." seulement. Son
+# runner sert sans recette validee, mais n'est jamais relance au redemarrage.
+pilote() { [[ $1 == ci-essai || $1 == ci-essai-* ]]; }
+
+# Empreinte des fichiers et de la configuration que la recette eprouve. La regle
+# polkit, illisible pour les runners, est ecrite par ce script et son effet
+# eprouve par "verifier".
 empreinte() {
-  (cd "$BASE" && sha256sum nettoyer.sh purger.sh enregistrer.sh preparer.sh reseau_bloque.py \
-    cirunners.slice 'ci-runner@.service')
+  (cd / && LC_ALL=C && find "${BASE#/}"/*.sh "${BASE#/}/reseau_bloque.py" etc/systemd/system/ci-runner@* \
+    etc/systemd/system/cirunners.slice* etc/wsl.conf \
+    -type f -print0 | sort -z | xargs -0 sha256sum)
 }
 
+# Version du programme runner : apres sa mise a jour, "bin" est un lien vers bin.X.
+version_runner() {
+  local cible
+  if cible=$(readlink "/srv/ci/$1/runner/bin"); then echo "${cible##*bin.}"; else echo "$RUNNER_VERSION"; fi
+}
+
+# La recette validee vaut-elle pour les fichiers installes et, si $1 nomme un
+# runner, pour sa version ? Une version plus recente que l'eprouvee ne vaut pas.
+# Une plus ancienne est admise : le runner se met a jour des qu'il se connecte, et
+# le refuser l'empecherait a jamais de rejoindre la version eprouvee.
 validee() {
-  local actuelle
-  actuelle=$(empreinte) && [[ -f $BASE/recette && $actuelle == "$(cat "$BASE/recette")" ]]
+  local actuelle version eprouvee
+  [[ -f $BASE/recette ]] || return 1
+  actuelle=$(empreinte) || return 1
+  [[ $(sed 1,2d "$BASE/recette") == "$actuelle" ]] || return 1
+  [[ -n ${1:-} ]] || return 0
+  version=$(version_runner "$1")
+  eprouvee=$(sed -n 's/^version=//p' "$BASE/recette")
+  [[ -n $eprouvee && $(printf '%s\n' "$version" "$eprouvee" | sort -V | tail -n 1) == "$eprouvee" ]]
 }
 
-# Seul chemin de remise en service des runners deja enregistres.
+# A chaque job : le runner se met a jour sans redemarrer le service.
+qualification() {
+  pilote "$1" || validee "$1" \
+    || echo "ATTENTION : recette a rejouer (runner $(version_runner "$1")). Il ne redemarrera pas sans elle."
+}
+
+# Porte de chaque demarrage, boot et "systemctl restart" compris : lancee par
+# l'unite, sous le compte du runner.
+autorise() {
+  # shellcheck source=runner/purger.sh
+  . "$BASE/purger.sh"
+  attester_cloisonnement "$(id -un)" || return 1
+  pilote "$1" || validee "$1" || { echo "Recette non validee : demarrage refuse." >&2; return 1; }
+}
+
+# Seul endroit qui demarre un runner. L'appelant a fait les controles.
+mettre_en_service() {
+  if pilote "$1"; then
+    systemctl start "ci-runner@$1"
+  elif validee "$1"; then
+    systemctl enable --now "ci-runner@$1"
+  else
+    echo "ci-runner@$1 : laisse arrete, recette non validee pour ces fichiers ou sa version $(version_runner "$1")."
+  fi
+}
+
+# Demarrage demande par enregistrer.sh : memes controles, meme porte.
+servir() {
+  verifier || return 1
+  mettre_en_service "$1" || { systemctl disable --now "ci-runner@$1"; return 1; }
+}
+
+# Remise en service de tous les runners enregistres.
 demarrer() {
   local reference nom
   verifier || return 1
-  if ! validee; then
-    echo "Runners existants laisses arretes : jouer la recette (README.md), puis preparer.sh valider."
-    return 0
-  fi
   for reference in "$BASE"/depots/*; do
     [[ -f $reference ]] || continue
     nom=${reference##*/}
     [[ -f /srv/ci/$nom/runner/.runner ]] || { echo "ci-runner@$nom : non enregistre, ignore."; continue; }
-    systemctl enable --now "ci-runner@$nom" || { arreter_runners; return 1; }
+    mettre_en_service "$nom" || { arreter_runners; return 1; }
   done
 }
 
+# Note que la recette a reussi : date, version du runner d'essai, empreinte.
 valider() {
-  local actuelle
+  local reference essai='' actuelle
+  for reference in "$BASE"/depots/ci-essai "$BASE"/depots/ci-essai-*; do
+    [[ -f $reference ]] && essai=${reference##*/}
+  done
+  [[ -n $essai ]] || { echo "Aucun depot d'essai enregistre : jouer d'abord la recette." >&2; return 1; }
   verifier || return 1
   actuelle=$(empreinte) || return 1
-  echo "$actuelle" > "$BASE/recette"
+  printf 'date=%s\nversion=%s\n%s\n' "$(date -I)" "$(version_runner "$essai")" "$actuelle" > "$BASE/recette"
+  chmod 644 "$BASE/recette"
+  echo "Recette notee : version $(version_runner "$essai") du runner."
   demarrer
 }
 
@@ -213,9 +273,13 @@ verifier() {
   return "$echec"
 }
 
+case "${1:-}" in
+  autorise|qualification) "$1" "${2:?nom du runner attendu}"; exit ;;  # sans root
+esac
 [[ $EUID -eq 0 ]] || { echo "A lancer en root." >&2; exit 1; }
 case "${1:-}" in
   arreter) systemctl is-system-running --wait >/dev/null || true; arreter_runners ;;
-  isoler|installer|verifier|demarrer|valider|validee) "$1" ;;
+  isoler|installer|verifier|demarrer|valider) "$1" ;;
+  servir) servir "${2:?nom du runner attendu}" ;;
   *) echo "Usage : preparer.sh arreter|isoler|installer|verifier|demarrer|valider|validee" >&2; exit 2 ;;
 esac

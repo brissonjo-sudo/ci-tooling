@@ -39,6 +39,8 @@ fi
 # Rien n'est fait en root sur ce dossier tant qu'un processus peut le modifier.
 refus() { echo "REFUS : $1" >&2; exit 4; }
 systemctl stop "ci-runner@$nom" || refus "arret de ci-runner@$nom impossible."
+# Desactive : quoi qu'il arrive ensuite, il ne repart pas seul au redemarrage.
+systemctl disable "ci-runner@$nom" || refus "desactivation de ci-runner@$nom impossible."
 etat=$(systemctl is-active "ci-runner@$nom" || true)
 [[ $etat == inactive || $etat == failed ]] || refus "ci-runner@$nom n'est pas arrete ($etat)."
 if id "$compte" >/dev/null 2>&1; then
@@ -53,13 +55,7 @@ fi
 if [[ -f "$reference" && -d "$maison/runner" && ! -L "$maison/runner" \
   && -f "$maison/runner/.runner" && ! -L "$maison/runner/.runner" ]]; then
   echo "$depot : deja enregistre."
-  # Un runner existant ne repart qu'avec une recette validee.
-  if bash "$(dirname "$0")/preparer.sh" validee; then
-    systemctl enable --now "ci-runner@$nom"
-  else
-    echo "$depot : laisse arrete, recette non validee."
-  fi
-  exit 0
+  exec bash "$(dirname "$0")/preparer.sh" servir "$nom"
 fi
 
 IFS= read -r jeton || true
@@ -83,5 +79,6 @@ HOME="$maison" PATH=/usr/local/bin:/usr/bin:/bin ACTIONS_RUNNER_INPUT_TOKEN="$je
     --url "https://github.com/$depot" --name "$etiquette-$nom" --labels "$etiquette"
 unset jeton
 
-systemctl enable --now "ci-runner@$nom"
-echo "$depot : runner enregistre et demarre."
+echo "$depot : runner enregistre."
+# Memes controles et meme porte que pour les autres runners.
+exec bash /opt/ci-runner/preparer.sh servir "$nom"

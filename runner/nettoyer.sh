@@ -61,6 +61,8 @@ if [[ $compte == ci-* || $0 == /opt/ci-runner/* ]]; then
   [[ ! -d /dev/mqueue ]] || vider_temporaires /dev/mqueue
   vider_ipc
   echo "Processus et fichiers temporaires purges."
+  # Simple avertissement : le runner se met a jour sans redemarrer le service.
+  bash "$(dirname "$0")/preparer.sh" qualification "$(basename "$HOME")" || true
 fi
 
 # Un job a pu laisser des dossiers en lecture seule (cache de modules Go, etc.).

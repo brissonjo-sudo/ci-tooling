@@ -12,6 +12,8 @@ WorkingDirectory=/srv/ci/%i/runner
 # Refus de demarrer si le cloisonnement reseau ne s'applique pas a ce service, ou
 # si GitHub n'y est pas joignable.
 ExecStartPre=/usr/bin/python3 /opt/ci-runner/reseau_bloque.py
+# Ni sans le cloisonnement, ni (hors depot d'essai) sans recette validee.
+ExecStartPre=/bin/bash /opt/ci-runner/preparer.sh autorise %i
 ExecStart=/bin/bash ./bin/runsvc.sh
 Environment=HOME=/srv/ci/%i
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-runner/nettoyer.sh

@@ -78,7 +78,10 @@ dans '
   chmod 755 /essai /usr/local/bin/apt-get /usr/local/bin/curl /usr/local/bin/sha256sum /essai/paquet/config.sh
   tar -czf /opt/ci-runner/runner.tar.gz -C /essai/paquet .'
 preparer() { dans "bash /opt/ci-runner/preparer.sh $1"; }
-arretes() { dans '! systemctl is-active --quiet ci-runner@b && ! systemctl is-enabled --quiet ci-runner@b'; }
+actif() { dans "systemctl is-active --quiet ci-runner@$1"; }
+arretes() {  # runners arretes et qui ne repartiront pas au redemarrage
+  for r in "${@:-b}"; do dans "! systemctl is-active --quiet ci-runner@$r && ! systemctl is-enabled --quiet ci-runner@$r" || return 1; done
+}
 redemarrer() {  # comme "wsl --terminate" puis une nouvelle session
   docker restart "$nom" >/dev/null
   for _ in {1..60}; do dans 'systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && break; sleep 1; done
@@ -88,6 +91,7 @@ redemarrer() {  # comme "wsl --terminate" puis une nouvelle session
 # Les fonctions d installation, sans le reste de preparer.sh (apt, telechargement).
 prep='set -euo pipefail; eval "$(sed -n "/^# Aucun processus ne reste au compte/,/^# Lance une commande/p" /opt/ci-runner/preparer.sh)"'
 enregistrer='echo jeton | bash /opt/ci-runner/enregistrer.sh a/b maison'
+essai='echo jeton | bash /opt/ci-runner/enregistrer.sh a/ci-essai maison'
 
 preparer arreter || echec "arret sur une distribution neuve"; ok "arret sur une distribution neuve"
 preparer isoler || echec "isoler"
@@ -98,9 +102,6 @@ verifie "sans la regle, l essai de session est detecte" \
   "mv /etc/polkit-1/rules.d/10-ci-runner.rules /essai/regle && systemctl restart polkit && { $prep; ! session_impossible; }"
 dans 'mv /essai/regle /etc/polkit-1/rules.d/10-ci-runner.rules; systemctl restart polkit'
 
-verifie "enregistrement d un depot d essai" "$enregistrer"
-dans 'sleep 2'
-verifie "runner d essai actif" 'systemctl is-active ci-runner@b'
 A=/srv/ci/b/runner
 
 deposer() {  # nom, contenu
@@ -128,9 +129,31 @@ pgrep -f "sleep (1111|2222)|tmp/revient|time.sleep" && reste=1
 touch "$HOME/runner/passe"
 exit $reste'
 
-preparer valider >/dev/null || echec "validation de la recette"; ok "recette validee : runner en service"
+# Chaque chemin de demarrage d un depot courant, sans recette.
+verifie "neuf, sans recette : enregistre" "$enregistrer"
+arretes b || echec "runner courant demarre sans recette"; ok "neuf, sans recette : ni actif ni relance"
+dans 'systemctl start ci-runner@b >/dev/null 2>&1 || true; sleep 1'
+if actif b; then echec "systemctl start accepte sans recette"; fi; ok "systemctl start sans recette : refuse par l unite"
+dans 'systemctl stop ci-runner@b'
+if preparer valider >/dev/null 2>&1; then echec "validation sans depot d essai"; fi; ok "validation sans depot d essai : refus"
+
+verifie "depot d essai : enregistre sans recette" "$essai"
+dans 'sleep 2'
+verifie "depot d essai : actif, jamais relance seul" \
+  'systemctl is-active ci-runner@ci-essai && ! systemctl is-enabled --quiet ci-runner@ci-essai'
+redemarrer
+arretes b ci-essai || echec "runner parti au redemarrage sans recette"; ok "redemarrage sans recette : rien ne repart"
+preparer demarrer >/dev/null || echec "demarrer"
+{ actif ci-essai && arretes b; } || echec "demarrer sans recette"
+ok "demarrer sans recette : le seul depot d essai"
+
+preparer valider >/dev/null || echec "validation de la recette"
+actif b || echec "validation"
+dans '! systemctl is-enabled --quiet ci-runner@ci-essai' || echec "depot d essai active"
+ok "recette validee : runner courant en service, essai non permanent"
 redemarrer
 verifie "runner valide reparti apres redemarrage" 'systemctl is-active ci-runner@b'
+verifie "recette datee et liee a une version" 'grep -q "^date=20" /opt/ci-runner/recette && grep -q "^version=2\\." /opt/ci-runner/recette'
 
 jouer salir "$salir"
 reussi salir || echec "job legitime refuse"; ok "job legitime execute"
@@ -207,6 +230,31 @@ arretes || echec "runner reparti reseau ouvert"; ok "controle en echec : validat
 dans 'rm /essai/reseau-ouvert'
 preparer valider >/dev/null || echec "validation"
 verifie "controles et recette reussis : en service" 'systemctl is-active ci-runner@b && systemctl is-enabled ci-runner@b'
+# Reenregistrement : memes controles et meme porte.
+dans 'touch /essai/reseau-ouvert'
+if dans "$enregistrer" >/dev/null 2>&1; then echec "reenregistrement accepte reseau ouvert"; fi
+arretes b || echec "runner actif apres un reenregistrement refuse"; ok "reutilisation, reseau ouvert : refus, rien ne repartira"
+dans 'rm /essai/reseau-ouvert; rm /srv/ci/b/runner/.runner; echo "# autre version" >> /opt/ci-runner/nettoyer.sh'
+verifie "recreation sans recette : enregistre" "$enregistrer"
+arretes b || echec "runner recree demarre sans recette"; ok "recreation sans recette : ni actif ni relance"
+preparer valider >/dev/null || echec "validation"
+# Un fichier change alors que le runner est deja active.
+dans 'echo "# encore" >> /opt/ci-runner/purger.sh'
+redemarrer
+if actif b; then echec "runner reparti avec des fichiers non eprouves"; fi; ok "redemarrage, fichiers changes : refus"
+verifie "reutilisation d un runner active, sans recette" "$enregistrer"
+arretes b || echec "runner reste active sans recette"; ok "reutilisation sans recette : arrete et desactive"
+preparer valider >/dev/null || echec "validation"
+# Mise a jour automatique du programme runner : bin devient un lien.
+dans 'cd /srv/ci/b/runner && mv bin bin.2.999.0 && ln -s bin.2.999.0 bin'
+jouer maj 'true'
+verifie "runner mis a jour : averti au job suivant" "grep -q 'recette a rejouer' $A/file/maj.job.log"
+dans 'systemctl restart ci-runner@b >/dev/null 2>&1 || true; sleep 1'
+if actif b; then echec "version non eprouvee acceptee au redemarrage"; fi; ok "version non eprouvee : redemarrage refuse"
+dans 'systemctl stop ci-runner@b; cd /srv/ci/b/runner && rm bin && mv bin.2.999.0 bin.2.0.0 && ln -s bin.2.0.0 bin'
+preparer demarrer >/dev/null || echec "demarrer"
+verifie "version plus ancienne que l eprouvee : admise" 'systemctl is-active ci-runner@b'
+
 dans 'touch /essai/reseau-ouvert'
 if preparer verifier >/dev/null 2>&1; then echec "cloisonnement ouvert accepte"; fi
 arretes || echec "runner actif avec un cloisonnement ouvert"; ok "cloisonnement ouvert : mis hors service"

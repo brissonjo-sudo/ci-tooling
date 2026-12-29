@@ -105,12 +105,23 @@ Seule une machine neuve à chaque job fermerait ces voies (voir « Choix écart�
 
 `installer.ps1` arrête et désactive d'abord tous les runners. Il ne les remet en
 service que si les contrôles réussissent **et** si la recette ci-dessous a été
-validée pour ces fichiers. Après un changement de `runner/`, ils restent donc
-arrêtés, leurs jobs en attente, jusqu'à `preparer.sh valider`. Si une étape échoue,
-ils restent arrêtés, même après un redémarrage.
+validée. Après un changement de `runner/`, ils restent donc arrêtés, leurs jobs en
+attente, jusqu'à `preparer.sh valider`. Si une étape échoue, ils restent arrêtés,
+même après un redémarrage.
 
-1. Créer un dépôt privé jetable, sans secret ni donnée réelle, par exemple
-   `ci-essai`.
+Tous les démarrages passent par la même porte : installation, enregistrement,
+redémarrage du PC et `systemctl restart`. Seule exception, le dépôt d'essai,
+nommé `ci-essai` ou `ci-essai-…` : son runner sert à jouer la recette et n'est
+jamais relancé seul (après un redémarrage, `preparer.sh demarrer`).
+
+La validation est datée et liée aux fichiers installés et à la version du
+programme runner. Le runner se met à jour seul : au-delà de la version éprouvée,
+chaque job l'annonce (« ATTENTION : recette a rejouer ») et le runner ne
+redémarrera pas avant une nouvelle recette.
+Elle atteste ce qu'un humain a vu ce jour-là ; les contrôles de chaque démarrage et
+de chaque job sont distincts et n'en dépendent pas.
+
+1. Créer un dépôt privé jetable nommé `ci-essai`, sans secret ni donnée réelle.
 2. `powershell -ExecutionPolicy Bypass -File runner\installer.ps1 -Depots ci-essai`
 3. Jouer la recette.
 4. `wsl -d ci-runner -u root bash /opt/ci-runner/preparer.sh valider`
