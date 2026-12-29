@@ -118,6 +118,12 @@ PROVIDERS: dict[str, dict[str, Any]] = {
 DEFAULT_PROVIDER_ORDER = ["gemini"]
 
 RETRY_DELAYS = (5, 20)
+CALL_TIMEOUT = 120
+# Temps total laisse aux modeles. Le workflow coupe le job a 14 minutes : le
+# reste couvre la preparation de la machine et la publication du commentaire.
+MODEL_BUDGET = 11 * 60
+# En dessous, un appel n'a plus de chance raisonnable d'aboutir.
+MIN_CALL = 10
 # Les modeles de raisonnement consomment leur budget de jetons avant
 # d'ecrire la reponse : trop bas, ils rendent un message sans contenu.
 REVIEW_MAX_TOKENS = 4000
@@ -640,11 +646,32 @@ def extract_json(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+class Deadline:
+    """Echeance commune a tous les appels de modeles d'une relecture."""
+
+    def __init__(self, budget: float = MODEL_BUDGET):
+        self.budget = budget
+        self.end = time.monotonic() + budget
+
+    def left(self) -> float:
+        return self.end - time.monotonic()
+
+    def allows(self, delay: float = 0) -> bool:
+        """Reste-t-il de quoi appeler un modele apres cette attente ?"""
+        return self.left() - delay >= MIN_CALL
+
+    def message(self) -> str:
+        return (f"temps imparti epuise ({self.budget / 60:.0f} min), "
+                "appels suivants abandonnes")
+
+
 class Provider:
     """Un fournisseur de modeles derriere une interface commune."""
 
-    def __init__(self, name: str, api_key: str):
+    def __init__(self, name: str, api_key: str,
+                 deadline: Deadline | None = None):
         spec = PROVIDERS[name]
+        self.deadline = deadline or Deadline()
         self.name = name
         self.api_key = api_key
         self.base = spec["base"]
@@ -661,7 +688,7 @@ class Provider:
         """Modeles visibles par la cle, ou [] si la liste est indisponible."""
         try:
             status, body, _ = http("GET", f"{self.base}/models", self.headers,
-                                   timeout=30)
+                                   timeout=max(1, min(30, self.deadline.left())))
             if status < 300:
                 return sorted(str(m.get("id", "")).split("/")[-1]
                               for m in json.loads(body).get("data", []))
@@ -700,9 +727,10 @@ class Provider:
         }
         last = ""
         for attempt in range(len(RETRY_DELAYS) + 1):
+            limit = min(CALL_TIMEOUT, self.deadline.left())
             try:
                 status, body, headers = http("POST", f"{self.base}/chat/completions",
-                                             self.headers, payload, timeout=120)
+                                             self.headers, payload, timeout=limit)
             except OSError as e:
                 # Delai depasse ou coupure reseau : le modele suivant prend
                 # le relais, sans reessayer celui-ci 120 s de plus.
@@ -740,6 +768,8 @@ class Provider:
             retry_after = headers.get("retry-after")
             if retry_after and retry_after.isdigit():
                 delay = min(max(int(retry_after), 1), 90)
+            if not self.deadline.allows(delay):
+                break
             print(f"  nouvelle tentative dans {delay} s", file=sys.stderr)
             time.sleep(delay)
         return None, last
@@ -750,8 +780,14 @@ class Provider:
 
         Retourne (objet, identifiant du modele retenu, erreurs rencontrees).
         """
-        errors = []
+        errors: list[str] = []
+        if not self.deadline.allows():
+            return None, "", [f"{self.name}: {self.deadline.message()}"]
         for model in self.candidates(requested):
+            if not self.deadline.allows():
+                errors.append(f"{self.name}: {self.deadline.message()}")
+                print(f"  {errors[-1]}", file=sys.stderr)
+                break
             print(f"  {self.name} / {model}...")
             parsed, err = self.ask_json(model, system, user, max_tokens)
             if parsed is not None:
@@ -763,10 +799,11 @@ class Provider:
 def build_providers(order: Iterable[str]) -> list[Provider]:
     """Fournisseurs dont la cle est presente, dans l'ordre demande."""
     found = []
+    deadline = Deadline()
     for name in order:
         key = os.environ.get(PROVIDERS[name]["env"], "").strip()
         if key:
-            found.append(Provider(name, key))
+            found.append(Provider(name, key, deadline))
     return found
 
 
