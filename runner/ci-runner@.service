@@ -12,6 +12,8 @@ WorkingDirectory=/srv/ci/%i/runner
 # Refus de demarrer si le cloisonnement reseau ne s'applique pas a ce service, ou
 # si GitHub n'y est pas joignable.
 ExecStartPre=/usr/bin/python3 /opt/ci-runner/reseau_bloque.py
+# Ni sans le cloisonnement, ni (hors depot d'essai) sans recette validee.
+ExecStartPre=/bin/bash /opt/ci-runner/preparer.sh autorise %i
 ExecStart=/bin/bash ./bin/runsvc.sh
 Environment=HOME=/srv/ci/%i
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci-runner/nettoyer.sh
@@ -25,6 +27,10 @@ ProtectSystem=strict
 ReadWritePaths=/srv/ci/%i
 ProtectHome=yes
 PrivateTmp=yes
+# /tmp prive ne couvre ni la memoire partagee ni les IPC : chaque runner a les
+# siennes. Le menage entre deux jobs est fait par nettoyer.sh.
+TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev
+PrivateIPC=yes
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -36,6 +42,10 @@ RestrictRealtime=yes
 LockPersonality=yes
 # Points de contact entre WSL et Windows, s'ils existent.
 InaccessiblePaths=-/run/WSL -/usr/lib/wsl
+# Sans le bus systeme, un job ne peut pas demander a systemd une session
+# utilisateur : ses processus y tourneraient hors du service, donc sans filtre
+# reseau, sans /tmp prive et sans limites.
+InaccessiblePaths=-/run/dbus
 # /mnt est vide pour le service, sauf la configuration DNS : sous WSL,
 # /etc/resolv.conf est un lien vers ce fichier.
 TemporaryFileSystem=/mnt:ro

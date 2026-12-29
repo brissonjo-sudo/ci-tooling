@@ -68,21 +68,25 @@ if ((Get-Distributions) -contains $Distribution) {
   if ($LASTEXITCODE -ne 0) { throw 'Installation WSL impossible. Essayez : wsl --update' }
 }
 
-Write-Host '2/4 Outils et cloisonnement (quelques minutes)'
+Write-Host '2/4 Arret des runners, outils et cloisonnement (quelques minutes)'
 Invoke-Runner @('mkdir', '-p', '/opt/ci-runner')
-foreach ($nom in 'preparer.sh', 'enregistrer.sh', 'nettoyer.sh', 'reseau_bloque.py',
+# Rien d'autre n'est modifie avant l'arret constate. Les runners restent arretes
+# et desactives jusqu'a la fin des controles, meme si une etape echoue.
+Copy-VersRunner 'preparer.sh'
+Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'arreter')
+foreach ($nom in 'enregistrer.sh', 'nettoyer.sh', 'purger.sh', 'reseau_bloque.py',
                  'cirunners.slice', 'ci-runner@.service') {
   Copy-VersRunner $nom
 }
 Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'isoler')
 & wsl.exe --terminate $Distribution | Out-Null
 Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'installer')
-Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'verifier')
+Invoke-Runner @('bash', '/opt/ci-runner/preparer.sh', 'demarrer')
 
 Write-Host '3/4 Demarrage a l''ouverture de session'
 # WSL arrete une distribution inactive : ce processus sans fenetre la garde active.
-# Avant l'enregistrement, pour que les runners existants reprennent pendant que le
-# script attend un jeton.
+# Avant l'enregistrement, pour que les runners remis en service tournent pendant
+# que le script attend un jeton.
 $lien = (New-Object -ComObject WScript.Shell).CreateShortcut($Raccourci)
 $lien.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
 $lien.Arguments = "--headless wsl.exe -d $Distribution --exec sleep infinity"
